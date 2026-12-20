@@ -116,7 +116,13 @@ function emptyQuota(sunday: boolean): Omit<QuotaTelemetry, "cacheHit" | "staleAt
 export function mergeTelemetry(list: Array<QuotaTelemetry | null | undefined>): QuotaTelemetry {
   const valid = list.filter((t): t is QuotaTelemetry => Boolean(t));
   if (valid.length === 0) {
-    return { ...emptyQuota(isSundayKst()), cacheHit: false, staleAt: null };
+    return {
+      ...emptyQuota(isSundayKst()),
+      cacheHit: false,
+      cacheHitCount: 0,
+      totalSubRequests: 0,
+      staleAt: null,
+    };
   }
   const minNullable = (vals: Array<number | null>): number | null => {
     const nums = vals.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
@@ -126,6 +132,7 @@ export function mergeTelemetry(list: Array<QuotaTelemetry | null | undefined>): 
     const nums = vals.filter((v): v is number => typeof v === "number" && Number.isFinite(v));
     return nums.length > 0 ? Math.max(...nums) : null;
   };
+  const hitCount = valid.filter((v) => v.cacheHit).length;
   return {
     dailyLimit: maxNullable(valid.map((v) => v.dailyLimit)),
     dailyRemaining: minNullable(valid.map((v) => v.dailyRemaining)),
@@ -133,7 +140,9 @@ export function mergeTelemetry(list: Array<QuotaTelemetry | null | undefined>): 
     monthlyRemaining: minNullable(valid.map((v) => v.monthlyRemaining)),
     rateLimitRemaining: minNullable(valid.map((v) => v.rateLimitRemaining)),
     isSundayGuard: valid.some((v) => v.isSundayGuard),
-    cacheHit: valid.every((v) => v.cacheHit),
+    cacheHit: hitCount === valid.length,
+    cacheHitCount: hitCount,
+    totalSubRequests: valid.length,
     staleAt: valid.map((v) => v.staleAt).find(Boolean) ?? null,
   };
 }
@@ -381,6 +390,7 @@ export function fetchCategoryQuestionMeta(leafKey: string, regionId: string) {
   const query = new URLSearchParams({
     language: "ko",
     region_id: regionId,
+    limit: "200",
   });
   return genrankFetch<CategoryQuestionsResponse>(
     `/categories/${encodeURIComponent(leafKey)}/questions?${query.toString()}`,

@@ -30,14 +30,17 @@ export function normalizeWeightPct(weight: number): number {
 }
 
 /**
- * GenRank.com rank-decay score formula:
+ * GenRank.com rank-decay score formula (version-agnostic):
  * S(r, m) = [1 / (1 + log10(r))] * w_m_pct
  */
-export function computeV72ModelScore(rank: number | null, weight: number): number {
+export function computeRankDecayScore(rank: number | null, weight: number): number {
   if (rank === null || !Number.isFinite(rank) || rank < 1) return 0;
   const wPct = normalizeWeightPct(weight);
   return (1 / (1 + Math.log10(rank))) * wPct;
 }
+
+/** Backwards-compatible alias */
+export const computeV72ModelScore = computeRankDecayScore;
 
 function normalizeSourceType(raw: string | null | undefined): SourceType {
   if (raw && raw in SOURCE_LABELS_KO) {
@@ -69,10 +72,86 @@ export function shortModelName(modelId: string, fullName?: string): string {
   if (id.includes("naver-ai-overview")) return "네이버 브리핑";
   if (id.includes("naver-ai-mode")) return "네이버 AI탭";
   if (id.includes("google-ai-overview")) return "구글 AI개요";
+  if (id.includes("google-ai-mode")) return "구글 AI모드";
+  if (id.includes("bing-copilot")) return "Bing 코파일럿";
+  if (id.includes("perplexity")) return "Perplexity";
   if (id.includes("gpt") || id.includes("openai")) return "ChatGPT";
   if (id.includes("claude") || id.includes("anthropic")) return "Claude";
   if (id.includes("gemini")) return "Gemini";
   return fullName ?? modelId.split("/").pop() ?? modelId;
+}
+
+/** Pure-TS punycode label decoder for xn-- Korean domains without external deps */
+function decodePunycodeLabel(input: string): string {
+  if (!input.toLowerCase().startsWith("xn--")) return input;
+  const encoded = input.slice(4);
+  const base = 36;
+  const tMin = 1;
+  const tMax = 26;
+  const skew = 38;
+  const damp = 700;
+  const initialBias = 72;
+  const initialN = 128;
+
+  const adapt = (delta: number, numPoints: number, firstTime: boolean) => {
+    let d = firstTime ? Math.floor(delta / damp) : delta >> 1;
+    d += Math.floor(d / numPoints);
+    let k = 0;
+    while (d > ((base - tMin) * tMax) >> 1) {
+      d = Math.floor(d / (base - tMin));
+      k += base;
+    }
+    return k + Math.floor(((base - tMin + 1) * d) / (d + skew));
+  };
+
+  try {
+    const output: number[] = [];
+    let delim = encoded.lastIndexOf("-");
+    if (delim < 0) delim = 0;
+    for (let j = 0; j < delim; j++) {
+      output.push(encoded.charCodeAt(j));
+    }
+    let n = initialN;
+    let i = 0;
+    let bias = initialBias;
+    let idx = delim > 0 ? delim + 1 : 0;
+
+    while (idx < encoded.length) {
+      const oldI = i;
+      let w = 1;
+      for (let k = base; ; k += base) {
+        if (idx >= encoded.length) return input;
+        const c = encoded.charCodeAt(idx++);
+        const digit = c >= 48 && c <= 57 ? c - 22 : c >= 65 && c <= 90 ? c - 65 : c >= 97 && c <= 122 ? c - 97 : base;
+        if (digit >= base) return input;
+        i += digit * w;
+        const t = k <= bias ? tMin : k >= bias + tMax ? tMax : k - bias;
+        if (digit < t) break;
+        w *= base - t;
+      }
+      const outLen = output.length + 1;
+      bias = adapt(i - oldI, outLen, oldI === 0);
+      n += Math.floor(i / outLen);
+      i %= outLen;
+      output.splice(i++, 0, n);
+    }
+    return String.fromCodePoint(...output);
+  } catch {
+    return input;
+  }
+}
+
+export function formatDisplayDomain(domain: string): string {
+  if (!domain || !domain.includes("xn--")) return domain;
+  return domain
+    .split(".")
+    .map((label) => decodePunycodeLabel(label))
+    .join(".");
+}
+
+export function isSelfCitationDomain(domain: string): boolean {
+  const d = domain.toLowerCase();
+  return d === "genrank.com" || d.endsWith(".genrank.com");
 }
 
 function makeExcerpt(text: string, maxLen = 190): string {
@@ -205,7 +284,13 @@ export function analyzeHistory(
   const weeklyRankByEntity = new Map<string, Map<string, { rank: number | null; mentionShare: number }>>();
 
   for (const w of weeks) {
-    const pts = history.points.filter((p) => p.week_start === w);
+    // Skip aggregate cross-model rows where model_id is null
+    const pts = history.points.filter((p) => p.week_start === w && Boolean(p.model_id));
+    if (pts.length === 0) {
+      weeklyLeaderIds.push(null);
+      weeklyTopIds.push([]);
+      continue;
+    }
     const activeModelsInWeek = new Set(pts.map((p) => p.model_id)).size || 1;
     const scoreByEnt = new Map<string, number>();
     const mentionsByEnt = new Map<string, number>();
@@ -259,13 +344,17 @@ export function analyzeHistory(
     churnTransitions > 0 ? Math.round(clamp((churnSum / churnTransitions) * 100, 0, 100)) : 0;
 
   // Latest Top-5 entities that weren't in Top-5 during the earliest measured half
+  // Require >= 4 measured weeks before calling an entity a "new entrant"
   const earlyTop5 = new Set<string>();
+  const canFlagNewEntrants = weeks.length >= 4;
   const earlyCut = Math.max(1, Math.floor(weeks.length / 2));
   for (let i = 0; i < earlyCut; i++) {
     weeklyTopIds[i].forEach((id) => earlyTop5.add(id));
   }
   const latestTop5 = weeklyTopIds[weeklyTopIds.length - 1] ?? [];
-  const newEntrantsTop5Count = latestTop5.filter((id) => !earlyTop5.has(id)).length;
+  const newEntrantsTop5Count = canFlagNewEntrants
+    ? latestTop5.filter((id) => !earlyTop5.has(id)).length
+    : 0;
 
   // Track Top 5 entities from latest week (plus latest #1 if missing)
   const trackedIds = Array.from(new Set(latestTop5)).slice(0, 5);
@@ -292,7 +381,7 @@ export function analyzeHistory(
       streakAtTop1: streak,
       bestRank: ranked.length > 0 ? Math.min(...ranked) : 99,
       latestRank: weekEntries[weekEntries.length - 1]?.rank ?? null,
-      isNewEntrant: !earlyTop5.has(id),
+      isNewEntrant: canFlagNewEntrants && !earlyTop5.has(id),
     };
   });
 
@@ -380,6 +469,20 @@ function classifyEntryGrade(score: number): RegionAnalysis["entryGrade"] {
   return "고착 철옹성";
 }
 
+export function classifyMarketQuadrant(
+  entrenchmentScore: number,
+  demandScore: number | null
+): RegionAnalysis["marketQuadrant"] {
+  if (demandScore === null) return "수요 미측정·참고";
+  const highDemand = demandScore >= 40;
+  const lowEntrench = entrenchmentScore < 50;
+  if (highDemand && lowEntrench) return "고수요·고분산 격전지";
+  if (highDemand && !lowEntrench) return "고수요·고착 격전지";
+  if (!highDemand && entrenchmentScore >= 60) return "고착 철옹성";
+  if (!highDemand && lowEntrench) return "저수요·저고착 니치";
+  return "신규 유입 틈새";
+}
+
 export function analyzeRegion(
   result: QuestionResultsResponse,
   meta: {
@@ -392,6 +495,8 @@ export function analyzeRegion(
   extra?: {
     history?: QuestionHistoryResponse | null;
     questionMeta?: CategoryQuestionMeta | null;
+    /** Force history off in scoring formula when the paired region lacks history (apples-to-apples) */
+    disableHistoryInScore?: boolean;
   }
 ): RegionAnalysis {
   const playbookDomain = detectPlaybookDomain(meta.leafKey, meta.leafNameKo);
@@ -692,26 +797,26 @@ export function analyzeRegion(
   // 4. Multi-week history analysis (optional enrichment)
   const history = analyzeHistory(extra?.history ?? null, orderedModels);
   const demand = extractDemandSnapshot(extra?.questionMeta ?? null);
+  const useHistory = Boolean(history && history.weeks.length > 0 && !extra?.disableHistoryInScore);
 
   // 5. Transparent, calibrated Entrenchment & AI Recommendation Gap Score (0..100)
   // Entrenchment combines:
   // - CR3 relative to 50% high-concentration mark
   // - Top-1 4-week mention rate (how relentlessly AI keeps naming #1)
-  // - Multi-week Top-1 streak ratio (if history is available)
+  // - Multi-week Top-1 streak ratio (ONLY when both regions have history for apples-to-apples comparison)
   const cr3Norm = clamp((top3SharePct / 50) * 100, 0, 100);
   const top1LockNorm = clamp(top1InclusionPct, 0, 100);
-  const streakNorm =
-    history && history.weeks.length > 0
-      ? clamp((history.top1StreakWeeks / history.weeks.length) * 100, 0, 100)
-      : top1LockNorm;
+  const streakNorm = useHistory && history
+    ? clamp((history.top1StreakWeeks / history.weeks.length) * 100, 0, 100)
+    : top1LockNorm;
 
   const entrenchmentScore = Math.round(
     clamp(0.4 * cr3Norm + 0.35 * top1LockNorm + 0.25 * streakNorm, 0, 100)
   );
 
   // Relative AI Recommendation Gap Score (exact formula displayed in UI!)
-  // = 0.50 * (100 - entrenchmentScore) + 0.35 * disagreementIndex + 0.15 * (history ? 100 - streakNorm : citationOpennessPct)
-  const volatilityFactor = history
+  // = 0.50 * (100 - entrenchmentScore) + 0.35 * disagreementIndex + 0.15 * volatilityFactor
+  const volatilityFactor = useHistory && history
     ? clamp(0.6 * history.top5TurnoverPct + 0.4 * (100 - streakNorm), 0, 100)
     : citationOpennessPct;
   const entryGapScore = Math.round(
@@ -721,6 +826,9 @@ export function analyzeRegion(
       100
     )
   );
+  const demandMetricForQuadrant =
+    demand?.rankScore ?? demand?.naverMobile ?? demand?.naverPc ?? null;
+  const marketQuadrant = classifyMarketQuadrant(entrenchmentScore, demandMetricForQuadrant);
 
   const marketingPriorities = citationTypes.slice(0, 3).map((c) => {
     const pct = Math.round(c.share * 100);
@@ -761,6 +869,8 @@ export function analyzeRegion(
     entrenchmentScore,
     entryGapScore,
     entryGrade: classifyEntryGrade(entryGapScore),
+    marketQuadrant,
+    usedHistoryInScore: useHistory,
     incumbents,
     models: modelVerdicts,
     citationTypes,
@@ -865,6 +975,17 @@ export function compareRegions(
   }
   if (regionA.demand?.published === false || regionB.demand?.published === false) {
     dataSkewWarnings.push("표본 부족으로 공식 게시 게이트(publish gate) 미만인 지역이 포함되어 있습니다.");
+  }
+  if (regionA.usedHistoryInScore !== regionB.usedHistoryInScore) {
+    dataSkewWarnings.push(
+      "두 지역의 시계열 이력 보유 여부가 달라 공정 비교를 위해 시계열 보정을 동일 기준으로 맞췄습니다."
+    );
+  }
+  const earliestHist = regionA.history?.weeks[0] ?? regionB.history?.weeks[0];
+  if (earliestHist && earliestHist < "2026-12-06") {
+    dataSkewWarnings.push(
+      `일부 과거 주차(${earliestHist}~)는 패널 개편 이전 측정치를 포함할 수 있어 장기 추이는 참고용으로 해석하세요.`
+    );
   }
 
   return {

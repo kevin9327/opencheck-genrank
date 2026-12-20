@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { analyzeRegion, buildCitationMatrix, compareRegions } from "@/lib/analytics";
+import { analyzeRegion, buildCitationMatrix, compareRegions, isSelfCitationDomain } from "@/lib/analytics";
 import {
   fetchCategoriesKo,
   fetchCategoryCitationsKo,
@@ -82,24 +82,38 @@ export async function GET(req: NextRequest) {
       fetchRegionalQuestionResults(leafKey, regB.slug, regB.id),
     ]);
 
+    const partialWarnings: string[] = [];
     const [histA, histB, categoryCitations, qMetaA, qMetaB] = await Promise.all([
-      fetchQuestionHistory(leafKey, regA.slug, regA.id, 12).catch(() => null),
-      fetchQuestionHistory(leafKey, regB.slug, regB.id, 12).catch(() => null),
-      fetchCategoryCitationsKo(leafKey).catch(() => null),
-      fetchCategoryQuestionMeta(leafKey, regA.id).catch(() => null),
-      fetchCategoryQuestionMeta(leafKey, regB.id).catch(() => null),
+      fetchQuestionHistory(leafKey, regA.slug, regA.id, 12).catch(() => {
+        partialWarnings.push(`${regA.name_ko} 다주간 이력 조회를 일시적으로 건너뛰었습니다.`);
+        return null;
+      }),
+      fetchQuestionHistory(leafKey, regB.slug, regB.id, 12).catch(() => {
+        partialWarnings.push(`${regB.name_ko} 다주간 이력 조회를 일시적으로 건너뛰었습니다.`);
+        return null;
+      }),
+      fetchCategoryCitationsKo(leafKey).catch(() => {
+        partialWarnings.push("전국 업종 AI별 출처 매트릭스 조회를 일시적으로 건너뛰었습니다.");
+        return null;
+      }),
+      fetchCategoryQuestionMeta(leafKey, regA.id).catch(() => {
+        partialWarnings.push(`${regA.name_ko} 검색 수요 지표 조회를 일시적으로 건너뛰었습니다.`);
+        return null;
+      }),
+      fetchCategoryQuestionMeta(leafKey, regB.id).catch(() => {
+        partialWarnings.push(`${regB.name_ko} 검색 수요 지표 조회를 일시적으로 건너뛰었습니다.`);
+        return null;
+      }),
     ]);
 
     const slugA = `${leafKey}--${regA.slug}`;
     const slugB = `${leafKey}--${regB.slug}`;
-    const matchedMetaA =
-      qMetaA?.data.questions?.find((q) => q.slug === slugA) ??
-      qMetaA?.data.questions?.[0] ??
-      null;
-    const matchedMetaB =
-      qMetaB?.data.questions?.find((q) => q.slug === slugB) ??
-      qMetaB?.data.questions?.[0] ??
-      null;
+    // Strict exact slug match ONLY — never risk attaching a sibling question's signals
+    const matchedMetaA = qMetaA?.data.questions?.find((q) => q.slug === slugA) ?? null;
+    const matchedMetaB = qMetaB?.data.questions?.find((q) => q.slug === slugB) ?? null;
+
+    // Apples-to-apples scoring: disable history term on BOTH sides if either region lacks it
+    const bothHaveHistory = Boolean(histA?.data?.points?.length && histB?.data?.points?.length);
 
     const analysisA = analyzeRegion(
       resA.data,
@@ -113,6 +127,7 @@ export async function GET(req: NextRequest) {
       {
         history: histA?.data ?? null,
         questionMeta: matchedMetaA,
+        disableHistoryInScore: !bothHaveHistory,
       }
     );
 
@@ -128,15 +143,24 @@ export async function GET(req: NextRequest) {
       {
         history: histB?.data ?? null,
         questionMeta: matchedMetaB,
+        disableHistoryInScore: !bothHaveHistory,
       }
     );
 
     const verdict = compareRegions(analysisA, analysisB);
+    if (partialWarnings.length > 0) {
+      verdict.dataSkewWarnings.push(...partialWarnings);
+    }
     const citationMatrix = buildCitationMatrix(
       categoryCitations?.data ?? null,
       resA.data.models ?? [],
       playbookDomain
     );
+
+    // Filter self-referential genrank.com domain from founder benchmark strip
+    const nationalBenchmarkDomains = (categoryCitations?.data.domains ?? [])
+      .filter((d) => !isSelfCitationDomain(d.domain))
+      .slice(0, 6);
 
     const telemetry = mergeTelemetry([
       regionsEnv.telemetry,
@@ -155,7 +179,7 @@ export async function GET(req: NextRequest) {
         verdict,
         citationMatrix,
         citationMatrixWeek: categoryCitations?.data.week_start ?? null,
-        nationalBenchmarkDomains: categoryCitations?.data.domains?.slice(0, 6) ?? [],
+        nationalBenchmarkDomains,
         telemetry,
       },
       {

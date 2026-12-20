@@ -241,12 +241,19 @@ export interface EntityOverviewResponse {
     id?: string;
     entity_id?: string;
     name?: string;
+    slug?: string;
+    answers?: number;
+    questions?: number;
+    surfaces?: number;
     count?: number;
     share?: number;
   }>;
   sources?: Array<{
     domain: string;
     type?: string;
+    answers?: number;
+    questions?: number;
+    surfaces?: number;
     responses?: number;
     count?: number;
   }>;
@@ -411,6 +418,15 @@ export interface RegionAnalysis {
   /** Calibrated AI Recommendation Gap Index (0..100, higher = relatively more room in AI recommendations) */
   entryGapScore: number;
   entryGrade: "틈새 뚜렷" | "선별 진입" | "경쟁 치열" | "고착 철옹성";
+  /** Honest 2-axis quadrant combining incumbent entrenchment vs real search demand */
+  marketQuadrant:
+    | "고수요·고분산 격전지"
+    | "신규 유입 틈새"
+    | "고수요·고착 격전지"
+    | "저수요·저고착 니치"
+    | "고착 철옹성"
+    | "수요 미측정·참고";
+  usedHistoryInScore: boolean;
   incumbents: EntityScoreRow[];
   models: ModelVerdictRow[];
   citationTypes: CitationTypeStat[];
@@ -455,6 +471,8 @@ export interface QuotaTelemetry {
   rateLimitRemaining: number | null;
   isSundayGuard: boolean;
   cacheHit: boolean;
+  cacheHitCount?: number;
+  totalSubRequests?: number;
   staleAt: string | null;
 }
 
