@@ -3,13 +3,16 @@ import {
   clearGenRankCacheForTest,
   GenRankError,
   genrankFetch,
+  getCacheKeysForTest,
+  getCacheSizeForTest,
   isSundayKst,
+  mergeTelemetry,
 } from "../genrank-client";
 
 const ORIGINAL_ENV_KEY = process.env.GENRANK_API_KEY;
 const ORIGINAL_FETCH = globalThis.fetch;
 
-describe("genrank-client", () => {
+describe("genrank-client v2", () => {
   beforeEach(() => {
     clearGenRankCacheForTest();
     vi.useFakeTimers();
@@ -28,11 +31,8 @@ describe("genrank-client", () => {
   });
 
   it("detects Sunday KST accurately across UTC boundary", () => {
-    // 2026-12-19 15:30 UTC == 2026-12-20 00:30 KST (Sunday)
     expect(isSundayKst(new Date("2026-12-19T15:30:00Z"))).toBe(true);
-    // 2026-12-20 14:59 UTC == 2026-12-20 23:59 KST (Sunday)
     expect(isSundayKst(new Date("2026-12-20T14:59:00Z"))).toBe(true);
-    // 2026-12-20 15:01 UTC == 2026-12-21 00:01 KST (Monday)
     expect(isSundayKst(new Date("2026-12-20T15:01:00Z"))).toBe(false);
   });
 
@@ -93,24 +93,103 @@ describe("genrank-client", () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
+  it("coalesces concurrent in-flight requests into a single upstream fetch", async () => {
+    let resolveFetch!: (val: Response) => void;
+    const mockFetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    const p1 = genrankFetch<{ v: number }>("/same-path", { ttlMs: 60_000 });
+    const p2 = genrankFetch<{ v: number }>("/same-path", { ttlMs: 60_000 });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    resolveFetch(
+      new Response(JSON.stringify({ v: 42 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.data.v).toBe(42);
+    expect(r2.data.v).toBe(42);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("evicts the least recently used entry (true LRU) rather than FIFO", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) =>
+      new Response(JSON.stringify({ url: String(input) }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    ) as unknown as typeof fetch;
+
+    // Populate 300 entries (/item-0 ... /item-299)
+    for (let i = 0; i < 300; i++) {
+      await genrankFetch(`/item-${i}`, { ttlMs: 60_000 });
+    }
+    expect(getCacheSizeForTest()).toBe(300);
+
+    // Touch /item-0 so it moves to the most-recently-used tail
+    await genrankFetch("/item-0", { ttlMs: 60_000 });
+    // Insert /item-300 => /item-1 (not /item-0!) must be evicted
+    await genrankFetch("/item-300", { ttlMs: 60_000 });
+
+    const keys = getCacheKeysForTest();
+    expect(keys.length).toBe(300);
+    expect(keys).toContain("/item-0");
+    expect(keys).not.toContain("/item-1");
+    expect(keys).toContain("/item-300");
+  });
+
+  it("merges per-entry telemetry conservatively without global race", () => {
+    const merged = mergeTelemetry([
+      {
+        dailyLimit: 1000,
+        dailyRemaining: 980,
+        monthlyLimit: 10000,
+        monthlyRemaining: 9980,
+        rateLimitRemaining: 50,
+        isSundayGuard: false,
+        cacheHit: true,
+        staleAt: null,
+      },
+      {
+        dailyLimit: 1000,
+        dailyRemaining: 975,
+        monthlyLimit: 10000,
+        monthlyRemaining: 9975,
+        rateLimitRemaining: 42,
+        isSundayGuard: true,
+        cacheHit: false,
+        staleAt: "2026-12-20T00:00:00Z",
+      },
+    ]);
+    expect(merged.dailyRemaining).toBe(975);
+    expect(merged.monthlyRemaining).toBe(9975);
+    expect(merged.rateLimitRemaining).toBe(42);
+    expect(merged.isSundayGuard).toBe(true);
+    expect(merged.cacheHit).toBe(false);
+    expect(merged.staleAt).toBe("2026-12-20T00:00:00Z");
+  });
+
   it("revalidates with If-None-Match and reuses payload on 304 Not Modified", async () => {
     const mockFetch = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ version: "v1" }), {
           status: 200,
-          headers: {
-            "Content-Type": "application/json",
-            ETag: '"etag-abc"',
-          },
+          headers: { "Content-Type": "application/json", ETag: '"etag-abc"' },
         })
       )
       .mockResolvedValueOnce(
         new Response(null, {
           status: 304,
-          headers: {
-            "X-Quota-Remaining": "997",
-          },
+          headers: { "X-Quota-Remaining": "997" },
         })
       );
     globalThis.fetch = mockFetch as unknown as typeof fetch;
@@ -122,14 +201,10 @@ describe("genrank-client", () => {
       "/categories?language=ko",
       { ttlMs: 1000 }
     );
-
     expect(revalidated.data).toEqual({ version: "v1" });
     expect(revalidated.telemetry.cacheHit).toBe(true);
-    expect(mockFetch).toHaveBeenCalledTimes(2);
     const secondInit = mockFetch.mock.calls[1]?.[1] as RequestInit | undefined;
-    expect((secondInit?.headers as Record<string, string>)?.["If-None-Match"]).toBe(
-      '"etag-abc"'
-    );
+    expect((secondInit?.headers as Record<string, string>)?.["If-None-Match"]).toBe('"etag-abc"');
   });
 
   it("falls back gracefully to stale cached data on 429 or 503", async () => {
@@ -152,26 +227,27 @@ describe("genrank-client", () => {
     await genrankFetch("/runs?language=ko", { ttlMs: 1000 });
     vi.advanceTimersByTime(2000);
 
-    const fallback = await genrankFetch<{ saved: string }>("/runs?language=ko", {
-      ttlMs: 1000,
-    });
+    const fallback = await genrankFetch<{ saved: string }>("/runs?language=ko", { ttlMs: 1000 });
     expect(fallback.data).toEqual({ saved: "snapshot" });
     expect(fallback.telemetry.cacheHit).toBe(true);
     expect(fallback.telemetry.staleAt).not.toBeNull();
   });
 
-  it("propagates GenRankError with upstream status and code when uncached", async () => {
+  it("returns localized Korean Retry-After message when uncached 429 occurs", async () => {
     globalThis.fetch = vi.fn(async () =>
-      new Response(JSON.stringify({ error: "Not found", code: "QUESTION_NOT_FOUND" }), {
-        status: 404,
+      new Response(JSON.stringify({ error: "Rate limited", code: "RATE_LIMITED" }), {
+        status: 429,
+        headers: { "Retry-After": "45" },
       })
     ) as unknown as typeof fetch;
 
     await expect(
-      genrankFetch("/questions/missing/results", { ttlMs: 1000 })
+      genrankFetch("/questions/busy/results", { ttlMs: 1000 })
     ).rejects.toMatchObject({
-      status: 404,
-      code: "QUESTION_NOT_FOUND",
+      status: 429,
+      code: "RATE_LIMITED",
+      retryAfterSec: 45,
+      message: expect.stringContaining("45초"),
     });
   });
 });

@@ -1,75 +1,174 @@
 import { describe, expect, it } from "vitest";
 import {
+  analyzeHistory,
   analyzeRegion,
+  buildCitationMatrix,
+  classifyHhiBand,
   compareRegions,
   computeAiDisagreement,
-  computeHhiIndex,
+  computeClassicHhi,
+  computeEffectiveCompetitors,
   computeV72ModelScore,
   simulateEntry,
 } from "../analytics";
-import type { QuestionResultsResponse } from "../types";
+import { detectPlaybookDomain, getComplianceNote, getSourceMeta } from "../playbooks";
+import type {
+  CategoryCitationsResponse,
+  ModelSurface,
+  QuestionHistoryResponse,
+  QuestionResultsResponse,
+} from "../types";
+
+const BASE_MODELS: ModelSurface[] = [
+  { model_id: "serpapi/naver-ai-overview", name: "네이버 AI 브리핑", weight: 0.33, collection: "serp" },
+  { model_id: "openai/gpt-5", name: "ChatGPT", weight: 0.18, collection: "api" },
+  { model_id: "anthropic/claude", name: "Claude", weight: 0.13, collection: "api" },
+  { model_id: "serpapi/google-ai-overview", name: "구글 AI 개요", weight: 0.13, collection: "serp" },
+  { model_id: "google/gemini", name: "Gemini", weight: 0.12, collection: "api" },
+  { model_id: "serpapi/naver-ai-mode", name: "네이버 AI탭", weight: 0.11, collection: "serp" },
+];
 
 function makeSampleResponse(opts: {
   regionSlug: string;
   monopolized: boolean;
+  leafKey?: string;
+  weekStart?: string;
+  methodologyVersion?: string;
+  status?: "active" | "retired";
+  includeCitations?: boolean;
 }): QuestionResultsResponse {
-  const models = [
-    { model_id: "naver-brief", name: "네이버 AI 브리핑", weight: 0.33, collection: "serp" as const },
-    { model_id: "chatgpt", name: "ChatGPT", weight: 0.18, collection: "api" as const },
-    { model_id: "claude", name: "Claude", weight: 0.13, collection: "api" as const },
-    { model_id: "google-aio", name: "구글 AI 개요", weight: 0.13, collection: "serp" as const },
-    { model_id: "gemini", name: "Gemini", weight: 0.12, collection: "api" as const },
-    { model_id: "naver-tab", name: "네이버 AI탭", weight: 0.11, collection: "serp" as const },
-  ];
+  const leafKey = opts.leafKey ?? "places-cafes";
+  const includeCitations = opts.includeCitations ?? true;
 
-  const responses = models.map((m, idx) => {
+  const responses = BASE_MODELS.map((m, idx) => {
     const entities = opts.monopolized
       ? [
-          { id: "shop-1", slug: "shop-1", name: "독점카페", rank: 1 },
-          { id: "shop-2", slug: "shop-2", name: "단골카페", rank: 2 },
+          { id: "shop-1", slug: "shop-1", name: "독점강자", rank: 1 },
+          { id: "shop-2", slug: "shop-2", name: "이등가게", rank: 2 },
         ]
       : [
-          { id: `shop-${idx + 1}`, slug: `shop-${idx + 1}`, name: `로컬카페${idx + 1}`, rank: 1 },
-          { id: `shop-${((idx + 1) % 6) + 1}`, slug: `shop-${((idx + 1) % 6) + 1}`, name: `로컬카페${((idx + 1) % 6) + 1}`, rank: 2 },
+          { id: `shop-${idx + 1}`, slug: `shop-${idx + 1}`, name: `로컬매장${idx + 1}`, rank: 1 },
+          {
+            id: `shop-${((idx + 1) % 6) + 1}`,
+            slug: `shop-${((idx + 1) % 6) + 1}`,
+            name: `로컬매장${((idx + 1) % 6) + 1}`,
+            rank: 2,
+          },
+          {
+            id: `shop-${((idx + 2) % 6) + 1}`,
+            slug: `shop-${((idx + 2) % 6) + 1}`,
+            name: `로컬매장${((idx + 2) % 6) + 1}`,
+            rank: 3,
+          },
         ];
+
+    const citations = !includeCitations
+      ? []
+      : opts.monopolized
+        ? [
+            { url: "https://news.example.com/a", domain: "news.example.com", title: "기사1", type: "media" },
+            { url: "https://news.example.com/b", domain: "news.example.com", title: "기사2", type: "media" },
+            { url: "https://unknown.example.org/x", domain: "unknown.example.org", title: "기타", type: "other" },
+          ]
+        : [
+            { url: "https://blog.naver.com/post1", domain: "blog.naver.com", title: "동네 후기", type: "portal" },
+            { url: "https://map.naver.com/p1", domain: "map.naver.com", title: "플레이스", type: "directory" },
+          ];
 
     return {
       model_id: m.model_id,
-      response_text: `${entities[0].name}을(를) 추천합니다.`,
+      response_text: `## 추천\n**${entities[0].name}** 추천합니다. https://example.com`,
       entities,
-      citations: opts.monopolized
-        ? [{ url: "https://news.example.com/a", domain: "news.example.com", title: "기사", type: "media" }]
-        : [{ url: "https://blog.naver.com/post1", domain: "blog.naver.com", title: "동네 후기", type: "portal" }],
+      citations,
       status: "ok" as const,
     };
   });
 
+  const cells = opts.monopolized
+    ? BASE_MODELS.flatMap((m) => [
+        { entity_id: "shop-1", model_id: m.model_id, mentions: 4, trials: 4, mean_rank: 1 },
+        { entity_id: "shop-2", model_id: m.model_id, mentions: 3, trials: 4, mean_rank: 2 },
+      ])
+    : [1, 2, 3, 4, 5, 6].flatMap((n) =>
+        BASE_MODELS.map((m, mi) => ({
+          entity_id: `shop-${n}`,
+          model_id: m.model_id,
+          mentions: mi === n - 1 ? 2 : 1,
+          trials: 4,
+          mean_rank: ((n + mi) % 5) + 1,
+        }))
+      );
+
   return {
     question: {
       id: `q-${opts.regionSlug}`,
-      slug: `cafe--${opts.regionSlug}`,
-      text: `${opts.regionSlug} 분위기 좋은 카페 추천해줘`,
-      status: "active",
+      slug: `${leafKey}--${opts.regionSlug}`,
+      text: `${opts.regionSlug} 추천`,
+      status: opts.status ?? "active",
       region_id: opts.regionSlug,
     },
-    week_start: "2026-12-20",
-    methodology_version: "7.2",
-    models,
+    week_start: opts.weekStart ?? "2026-12-20",
+    methodology_version: opts.methodologyVersion ?? "7.2",
+    models: BASE_MODELS,
     responses,
     entities: opts.monopolized
       ? [
-          { id: "shop-1", slug: "shop-1", name: "독점카페" },
-          { id: "shop-2", slug: "shop-2", name: "단골카페" },
+          { id: "shop-1", slug: "shop-1", name: "독점강자" },
+          { id: "shop-2", slug: "shop-2", name: "이등가게" },
         ]
       : [1, 2, 3, 4, 5, 6].map((n) => ({
           id: `shop-${n}`,
           slug: `shop-${n}`,
-          name: `로컬카페${n}`,
+          name: `로컬매장${n}`,
         })),
+    cells_4w: {
+      from_week: "2026-11-29",
+      to_week: "2026-12-20",
+      cells,
+    },
   };
 }
 
-describe("GenRank v7.2 analytics engine", () => {
+function makeLockedHistory(): QuestionHistoryResponse {
+  const weeks = ["2026-11-01", "2026-11-08", "2026-11-15", "2026-11-22", "2026-11-29", "2026-12-06"];
+  return {
+    question: { slug: "places-dentists--gangnam", status: "active" },
+    entities: [
+      { id: "shop-1", slug: "shop-1", name: "독점강자" },
+      { id: "shop-2", slug: "shop-2", name: "이등가게" },
+    ],
+    points: weeks.flatMap((w) =>
+      BASE_MODELS.flatMap((m) => [
+        { week_start: w, entity_id: "shop-1", model_id: m.model_id, mentioned: true, rank: 1 },
+        { week_start: w, entity_id: "shop-2", model_id: m.model_id, mentioned: true, rank: 2 },
+      ])
+    ),
+  };
+}
+
+function makeVolatileHistory(): QuestionHistoryResponse {
+  const weeks = ["2026-11-01", "2026-11-08", "2026-11-15", "2026-11-22", "2026-11-29", "2026-12-06"];
+  const ids = ["shop-1", "shop-2", "shop-3", "shop-4", "shop-5", "shop-6", "new-7"];
+  return {
+    question: { slug: "places-dentists--mapo", status: "active" },
+    entities: ids.map((id) => ({ id, slug: id, name: id === "new-7" ? "신규강자" : id })),
+    points: weeks.flatMap((w, wi) => {
+      const winner = wi < 3 ? `shop-${(wi % 3) + 1}` : wi === 5 ? "new-7" : `shop-${(wi % 2) + 4}`;
+      return BASE_MODELS.flatMap((m) => [
+        { week_start: w, entity_id: winner, model_id: m.model_id, mentioned: true, rank: 1 },
+        {
+          week_start: w,
+          entity_id: wi === 5 ? "shop-6" : `shop-${((wi + 2) % 6) + 1}`,
+          model_id: m.model_id,
+          mentioned: true,
+          rank: 2,
+        },
+      ]);
+    }),
+  };
+}
+
+describe("GenRank v7.2 OpenCheck v2 analytics engine", () => {
   it("computes exact v7.2 nDCG decay scores", () => {
     expect(computeV72ModelScore(1, 0.33)).toBeCloseTo(33.0, 4);
     expect(computeV72ModelScore(2, 0.33)).toBeCloseTo(33 / (1 + Math.log10(2)), 4);
@@ -77,10 +176,16 @@ describe("GenRank v7.2 analytics engine", () => {
     expect(computeV72ModelScore(null, 0.33)).toBe(0);
   });
 
-  it("computes HHI concentration accurately", () => {
-    expect(computeHhiIndex([1])).toBe(100);
-    expect(computeHhiIndex([0.25, 0.25, 0.25, 0.25])).toBe(0);
-    expect(computeHhiIndex([0.9, 0.05, 0.05])).toBeGreaterThan(70);
+  it("computes standard DOJ/FTC classic HHI (0..10000), bands, and ENP", () => {
+    expect(computeClassicHhi([1])).toBe(10000);
+    expect(classifyHhiBand(10000)).toBe("고집중");
+    expect(computeClassicHhi([0.25, 0.25, 0.25, 0.25])).toBe(2500);
+    expect(classifyHhiBand(2500)).toBe("고집중");
+    expect(classifyHhiBand(1800)).toBe("보통 집중");
+    expect(computeClassicHhi([0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1])).toBe(1000);
+    expect(classifyHhiBand(1000)).toBe("분산");
+    expect(computeEffectiveCompetitors([0.25, 0.25, 0.25, 0.25])).toBe(4);
+    expect(computeEffectiveCompetitors([1])).toBe(1);
   });
 
   it("distinguishes unanimous vs fragmented AI models", () => {
@@ -101,54 +206,161 @@ describe("GenRank v7.2 analytics engine", () => {
     expect(fragmented.distinctLeadersCount).toBe(3);
   });
 
-  it("ranks fragmented open neighborhood higher than monopolized neighborhood", () => {
+  it("tracks multi-week Top-1 streak, Top-5 turnover, and new entrants", () => {
+    const locked = analyzeHistory(makeLockedHistory(), BASE_MODELS);
+    expect(locked).not.toBeNull();
+    expect(locked!.top1StreakWeeks).toBe(6);
+    expect(locked!.top5TurnoverPct).toBe(0);
+    expect(locked!.newEntrantsTop5Count).toBe(0);
+
+    const volatile = analyzeHistory(makeVolatileHistory(), BASE_MODELS);
+    expect(volatile).not.toBeNull();
+    expect(volatile!.top1StreakWeeks).toBe(1);
+    expect(volatile!.top5TurnoverPct).toBeGreaterThan(30);
+    expect(volatile!.newEntrantsTop5Count).toBeGreaterThanOrEqual(1);
+    expect(volatile!.series.find((s) => s.entityId === "new-7")?.isNewEntrant).toBe(true);
+  });
+
+  it("builds per-AI citation matrix strictly from responses / answers", () => {
+    const raw: CategoryCitationsResponse = {
+      week_start: "2026-12-20",
+      types: [
+        {
+          type: "portal",
+          by_model: [
+            { model_id: "serpapi/naver-ai-overview", responses: 8, questions: 10, answers: 10 },
+            { model_id: "openai/gpt-5", responses: 1, questions: 10, answers: 10 },
+          ],
+        },
+        {
+          type: "media",
+          by_model: [
+            { model_id: "serpapi/naver-ai-overview", responses: 0, questions: 10, answers: 10 },
+            { model_id: "openai/gpt-5", responses: 5, questions: 10, answers: 10 },
+          ],
+        },
+      ],
+      domains: [],
+    };
+    const matrix = buildCitationMatrix(raw, BASE_MODELS.slice(0, 2), "medical");
+    expect(matrix).toHaveLength(2);
+    expect(matrix[0].type).toBe("portal");
+    expect(matrix[0].totalSharePct).toBe(45);
+    expect(matrix[0].cells[0].sharePct).toBe(80);
+    expect(matrix[0].cells[1].sharePct).toBe(10);
+    expect(matrix[1].cells[1].sharePct).toBe(50);
+  });
+
+  it("enforces medical playbook safety (의료법 제56조) and excludes café copy", () => {
+    expect(detectPlaybookDomain("places-dentists", "치과")).toBe("medical");
+    expect(detectPlaybookDomain("places-dermatology", "피부과")).toBe("medical");
+    expect(detectPlaybookDomain("places-cafes", "카페 및 베이커리")).toBe("fnb");
+
+    const note = getComplianceNote("medical");
+    expect(note).toContain("의료법 제56조");
+
+    const medShopping = getSourceMeta("shopping", "medical");
+    const medDir = getSourceMeta("directory", "medical");
+    const medPortal = getSourceMeta("portal", "medical");
+    expect(medShopping.actionHint).not.toContain("배달앱");
+    expect(medDir.actionHint).not.toContain("대표 메뉴 사진");
+    expect(medPortal.actionHint).not.toContain("입소문");
+    expect(medPortal.actionHint).toContain("의료법");
+  });
+
+  it("calibrates monopolized+locked region as 고착 철옹성 (<40) and open+volatile higher", () => {
     const mono = analyzeRegion(
-      makeSampleResponse({ regionSlug: "gangnam", monopolized: true }),
+      makeSampleResponse({ regionSlug: "gangnam", monopolized: true, leafKey: "places-dentists" }),
       {
         regionId: "gangnam",
         regionSlug: "gangnam",
         regionNameKo: "서울 강남구",
-        leafKey: "cafe",
-        leafNameKo: "카페",
-      }
+        leafKey: "places-dentists",
+        leafNameKo: "치과",
+      },
+      { history: makeLockedHistory() }
     );
     const open = analyzeRegion(
-      makeSampleResponse({ regionSlug: "mapo", monopolized: false }),
+      makeSampleResponse({ regionSlug: "mapo", monopolized: false, leafKey: "places-dentists" }),
       {
         regionId: "mapo",
         regionSlug: "mapo",
         regionNameKo: "서울 마포구",
-        leafKey: "cafe",
-        leafNameKo: "카페",
-      }
+        leafKey: "places-dentists",
+        leafNameKo: "치과",
+      },
+      { history: makeVolatileHistory() }
     );
+
+    expect(mono.entryGapScore).toBeLessThan(35);
+    expect(mono.entryGrade).toBe("고착 철옹성");
+    expect(mono.citationOpennessPct).toBe(0); // media + other excluded from accessible!
+    expect(mono.complianceNote).toContain("의료법 제56조");
+    expect(mono.models[0].responseExcerpt).not.toContain("**");
+    expect(mono.models[0].responseExcerpt).not.toContain("##");
+
+    expect(open.entryGapScore).toBeGreaterThan(mono.entryGapScore + 30);
+    expect(open.citationOpennessPct).toBe(100);
+    expect(open.disagreementIndex).toBeGreaterThan(mono.disagreementIndex);
 
     const verdict = compareRegions(mono, open);
     expect(verdict.winner).toBe("B");
     expect(verdict.headline).toContain("마포구가");
     expect(verdict.headline).not.toContain("이(가)");
-    expect(open.entryOpportunityScore).toBeGreaterThan(mono.entryOpportunityScore);
-    expect(open.disagreementIndex).toBeGreaterThan(mono.disagreementIndex);
+    expect(verdict.cautions.some((c) => c.includes("의료법 제56조"))).toBe(true);
   });
 
-  it("simulates predicted entry rank using exact regional weights", () => {
-    const open = analyzeRegion(
-      makeSampleResponse({ regionSlug: "mapo", monopolized: false }),
-      {
-        regionId: "mapo",
-        regionSlug: "mapo",
-        regionNameKo: "서울 마포구",
-        leafKey: "cafe",
-        leafNameKo: "카페",
-      }
+  it("emits dataSkewWarnings when week, methodology version, or status differ", () => {
+    const a = analyzeRegion(
+      makeSampleResponse({
+        regionSlug: "a",
+        monopolized: true,
+        weekStart: "2026-12-13",
+        methodologyVersion: "7.1",
+        status: "retired",
+      }),
+      { regionId: "a", regionSlug: "a", regionNameKo: "서울 A구", leafKey: "cafe", leafNameKo: "카페" }
     );
-    const sim = simulateEntry(open, {
-      "naver-brief": 1,
-      chatgpt: 1,
-      "naver-tab": 1,
+    const b = analyzeRegion(
+      makeSampleResponse({
+        regionSlug: "b",
+        monopolized: false,
+        weekStart: "2026-12-20",
+        methodologyVersion: "7.2",
+      }),
+      { regionId: "b", regionSlug: "b", regionNameKo: "서울 B구", leafKey: "cafe", leafNameKo: "카페" },
+      { questionMeta: { id: "q-b", slug: "cafe--b", text: "b", status: "active", gate: { published: false } } }
+    );
+
+    const verdict = compareRegions(a, b);
+    expect(verdict.dataSkewWarnings).toHaveLength(4);
+  });
+
+  it("simulates exact ties as 공동 N위 without contradicting #1 leader", () => {
+    const mono = analyzeRegion(
+      makeSampleResponse({ regionSlug: "gangnam", monopolized: true }),
+      { regionId: "gangnam", regionSlug: "gangnam", regionNameKo: "서울 강남구", leafKey: "cafe", leafNameKo: "카페" }
+    );
+    // Exact sweep of #1 across every model => exact tie with 독점강자 (100.0)
+    const tieSim = simulateEntry(
+      mono,
+      Object.fromEntries(BASE_MODELS.map((m) => [m.model_id, 1]))
+    );
+    expect(tieSim.simulatedScore).toBeCloseTo(100.0, 1);
+    expect(tieSim.predictedRank).toBe(1);
+    expect(tieSim.isTiedRank).toBe(true);
+    expect(tieSim.tiedEntities).toContain("독점강자");
+    expect(tieSim.beatsEntities).not.toContain("독점강자");
+    expect(tieSim.gapToTop1).toBe(0);
+
+    // Partial sweep (naver-brief + chatgpt + naver-tab = 62.0) beats nothing against 100.0 leader
+    const partialSim = simulateEntry(mono, {
+      "serpapi/naver-ai-overview": 1,
+      "openai/gpt-5": 1,
+      "serpapi/naver-ai-mode": 1,
     });
-    expect(sim.simulatedScore).toBeCloseTo(62.0, 1);
-    expect(sim.predictedRank).toBe(1);
-    expect(sim.gapToTop1).toBe(0);
+    expect(partialSim.simulatedScore).toBeCloseTo(62.0, 1);
+    expect(partialSim.isTiedRank).toBe(false);
+    expect(partialSim.predictedRank).toBe(3);
   });
 });
