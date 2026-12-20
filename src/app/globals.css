@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+:root {
+  --paper: #faf9f6;
+  --surface: #ffffff;
+  --ink: #141413;
+  --muted: #57534e;
+  --line: #e2dfd7;
+  --line-strong: #c8c3b8;
+  --region-a: #1d4ed8;
+  --region-a-soft: #eff6ff;
+  --region-b: #c2410c;
+  --region-b-soft: #fff7ed;
+  --ok: #047857;
+  --ok-soft: #ecfdf5;
+}
+
+html,
+body {
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: "Pretendard Variable", "Pretendard", "Noto Sans KR", -apple-system,
+    BlinkMacSystemFont, "Segoe UI", sans-serif;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-break-avoid {
+    break-inside: avoid;
+  }
+}
