@@ -9,11 +9,11 @@
 ## 해결하는 문제와 기대 효과
 
 - **기존 방식**: 예비 창업자는 지도 별점이나 블로그 후기를 감으로 훑어보거나 AI 한 곳에만 물어본 뒤 수천만 원대 임대차·권리금 계약을 결정합니다. 어떤 동네가 터줏대감에게 이미 수주째 AI 추천을 잠식당했는지, 반대로 AI별 의견이 갈리고 상위권이 자주 교체되는 빈자리가 어디인지 비교하기 어렵습니다.
-- **OpenCheck의 접근**: 후보 상권 A와 B를 나란히 올리면 GenRank.com 실측 API **9개 엔드포인트**를 교차 분석해 **① 검색 수요 × 고착도 2축 포지셔닝 사분면(`고수요·고분산 격전지` vs `고착 철옹성` 등) · ② DOJ/FTC 기준 HHI·유효 경쟁수(ENP)·다주차(최대 12주) Top-5 궤적 · ③ AI별 인용 출처 의존도 히트맵(`responses/answers`, `genrank.com` 자체 인용 필터링) · ④ 업종별 컴플라이언스 안전 플레이북(의료기관 `의료법 제56조` 경고 포함) · ⑤ 가게 클릭 시 프랜차이즈/AI별 4주 빈틈 채널 부검 드로어 · ⑥ 동점(`공동 N위`) 반영 1주 진입 시뮬레이터**를 한 장의 판정서로 보여줍니다.
+- **OpenCheck의 접근**: 후보 상권 A와 B를 나란히 올리면 GenRank.com 실측 API **11개 엔드포인트**를 교차 분석해 **① 검색 수요 × 고착도 2축 포지셔닝 사분면(`고수요·고분산 격전지` vs `저수요·고착 주의` 등) · ② DOJ/FTC 기준 HHI·유효 경쟁수(ENP)·다주차(최대 12주) Top-5 궤적 · ③ AI별 인용 출처 의존도 히트맵(`responses/answers`, `전국 평균 대비 %p` 편차, `genrank.com` 자체 인용 필터링) · ④ 업종별 컴플라이언스 안전 플레이북(의료기관 `의료법 제56조` 경고 포함) · ⑤ 내 가게·양도양수 매물 검색 및 AI별 4주 빈틈 채널 부검 드로어 · ⑥ 동점(`공동 N위`) 반영 1주 진입 시뮬레이터**를 한 장의 판정서로 보여줍니다.
 
 ---
 
-## GenRank.com API v2 활용 구조 (9개 엔드포인트)
+## GenRank.com API v2 활용 구조 (11개 엔드포인트)
 
 모든 호출은 **Next.js 서버 Route Handler**(`/api/genrank/*`)에서만 실행하며, API 키는 서버 환경변수(`GENRANK_API_KEY`)에만 둡니다.
 
@@ -27,7 +27,9 @@
 | 〃 | `/questions/{leaf}--{region}/history?weeks=12` (A·B) | 최대 12주 시계열 1위 연속 유지 주·Top-5 교체율·신규 진입 추적 |
 | 〃 | `/categories/{leaf}/citations?language=ko&limit=8&urls=2` | AI별 출처 유형 의존도 히트맵(`by_model.responses / answers`) 및 전국 벤치마크 도메인 |
 | 〃 | `/categories/{leaf}/questions?language=ko&region_id={id}` (A·B) | 검색 수요 신호(`naver_pc`, `naver_mobile`, `google`) 및 게시 게이트(`gate.published`) 확인 |
-| `GET /api/genrank/entity` | `/entities/{id}/overview?language=ko&region_id={id}` | 가게 행 클릭 시 지연 로딩(lazy): 프랜차이즈 모회사(`parent`)·다지역 순위·동시 언급·출처 부검 |
+| 〃 | `/sources?language=ko&scope=regional` | 전국 지역 지수 평균 대비 업종별 인용률 편차(`전국 대비 %p`) 계산 |
+| `GET /api/genrank/search` | `/entities/search?q={query}&language=ko` | 내 가게·양도양수 매물 지연 검색(초기 로딩 API 0회) |
+| `GET /api/genrank/entity` | `/entities/{id}/overview?language=ko[&region_id={id}]` | 가게 행·검색 결과 클릭 시 지연 로딩: 프랜차이즈 모회사(`parent`)·AI별 빈틈 채널·인용 출처 부검 |
 
 ### 핵심 산출 지표 및 투명한 수식
 
@@ -81,14 +83,16 @@ src/
 ├─ app/
 │  ├─ api/genrank/
 │  │  ├─ catalog/route.ts      # 지역·업종·실측 실행·방법론 버전 프록시
-│  │  ├─ compare/route.ts      # A vs B 비교·다주차 시계열·AI 출처 매트릭스·수요 신호
-│  │  └─ entity/route.ts       # 가게 행 클릭 시 지연 로딩 부검 프록시
+│  │  ├─ compare/route.ts      # A vs B 비교·다주차 시계열·AI 출처 매트릭스·전국 평균 대비 Δ·수요 신호
+│  │  ├─ search/route.ts       # 내 가게·양도양수 매물 지연 검색 프록시
+│  │  └─ entity/route.ts       # 가게 행·검색 결과 클릭 시 지연 로딩 부검 프록시
 │  ├─ globals.css              # 에디토리얼 레이아웃 + 인쇄(@media print)
 │  ├─ layout.tsx
 │  └─ page.tsx
 ├─ components/
 │  ├─ OpenCheckApp.tsx         # 메인 상권 비교 판정서 오케스트레이터 (0-API swap, 시·도 optgroup)
-│  ├─ MarketQuadrant.tsx       # 검색 수요 × 고착도 2축 포지셔닝 SVG 사분면
+│  ├─ MarketQuadrant.tsx       # 검색 수요 × 고착도 2축 포지셔닝 SVG 사분면 (40/50 기준 일치)
+│  ├─ StoreSearchPanel.tsx     # 내 가게·양도양수 매물 지연 검색 패널
 │  ├─ MetricCompareBar.tsx     # 낮을수록 유리한 지표 비교 막대
 │  ├─ IncumbentTable.tsx       # 클릭형 기존 강자 표 (4주 순위·신규진입·HHI/ENP)
 │  ├─ HistoryBumpChart.tsx     # 다주차 Top-5 순위 궤적 순수 SVG 범프 차트

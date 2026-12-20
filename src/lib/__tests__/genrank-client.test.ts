@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearGenRankCacheForTest,
+  fetchEntityOverview,
+  fetchEntitySearch,
   GenRankError,
   genrankFetch,
   getCacheKeysForTest,
@@ -249,5 +251,26 @@ describe("genrank-client v2", () => {
       retryAfterSec: 45,
       message: expect.stringContaining("45초"),
     });
+  });
+
+  it("encodes Hangul queries in fetchEntitySearch and allows optional regionId in overview", async () => {
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) =>
+      new Response(JSON.stringify({ entities: [{ id: "e1", slug: "s1", name: "어퍼앤언더" }], url: String(input) }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    globalThis.fetch = mockFetch as unknown as typeof fetch;
+
+    await fetchEntitySearch("어퍼앤언더", "reg-1", 8);
+    const searchUrl = String(mockFetch.mock.calls[0]?.[0]);
+    expect(searchUrl).toContain("/entities/search?");
+    expect(searchUrl).toContain("language=ko");
+    expect(searchUrl).toContain("region_id=reg-1");
+
+    await fetchEntityOverview("e1", null);
+    const overviewUrl = String(mockFetch.mock.calls[1]?.[0]);
+    expect(overviewUrl).toContain("/entities/e1/overview?language=ko");
+    expect(overviewUrl).not.toContain("region_id=");
   });
 });

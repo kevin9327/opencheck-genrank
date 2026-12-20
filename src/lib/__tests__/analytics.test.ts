@@ -10,6 +10,7 @@ import {
   computeClassicHhi,
   computeEffectiveCompetitors,
   computeRankDecayScore,
+  computeRegionalSourceAverages,
   formatDisplayDomain,
   isSelfCitationDomain,
   shortModelName,
@@ -180,11 +181,12 @@ describe("GenRank v7.2 OpenCheck v2 analytics engine", () => {
     expect(computeRankDecayScore(null, 0.33)).toBe(0);
   });
 
-  it("classifies 2-axis market quadrant, decodes punycode, detects self-citations, and formats retired models", () => {
+  it("classifies 2-axis market quadrant (strict 40/50 alignment), decodes punycode, detects self-citations, and formats retired models", () => {
     expect(classifyMarketQuadrant(38, 98.65)).toBe("고수요·고분산 격전지");
-    expect(classifyMarketQuadrant(65, 15)).toBe("고착 철옹성");
+    expect(classifyMarketQuadrant(56, 14.86)).toBe("저수요·고착 주의");
+    expect(classifyMarketQuadrant(65, 15)).toBe("저수요·고착 주의");
     expect(classifyMarketQuadrant(35, 15)).toBe("저수요·저고착 니치");
-    expect(classifyMarketQuadrant(55, 80)).toBe("고수요·고착 격전지");
+    expect(classifyMarketQuadrant(50, 47.3)).toBe("고수요·고착 격전지");
     expect(classifyMarketQuadrant(40, null)).toBe("수요 미측정·참고");
 
     expect(isSelfCitationDomain("genrank.com")).toBe(true);
@@ -193,7 +195,24 @@ describe("GenRank v7.2 OpenCheck v2 analytics engine", () => {
 
     expect(shortModelName("serpapi/bing-copilot")).toBe("Bing 코파일럿");
     expect(shortModelName("serpapi/google-ai-mode")).toBe("구글 AI모드");
-    expect(formatDisplayDomain("xn--939a4q91gu26b.kr")).not.toContain("xn--");
+    expect(formatDisplayDomain("xn--939a4q91gu26b.kr")).toBe("강남치과.kr");
+  });
+
+  it("ignores null model_id aggregate weeks before flagging new entrants in analyzeHistory", () => {
+    const base = makeVolatileHistory();
+    const withNullWeeks: QuestionHistoryResponse = {
+      ...base,
+      points: [
+        { week_start: "2026-10-04", entity_id: "shop-1", model_id: null as unknown as string, mentioned: true, rank: 1 },
+        { week_start: "2026-10-11", entity_id: "shop-1", model_id: null as unknown as string, mentioned: true, rank: 1 },
+        ...base.points.filter((p) => p.week_start >= "2026-11-29"),
+      ],
+    };
+    const res = analyzeHistory(withNullWeeks, BASE_MODELS);
+    expect(res).not.toBeNull();
+    // Only 2 valid non-null weeks remain (2026-11-29, 2026-12-06) -> < 4 => no false new-entrant flags
+    expect(res!.weeks).toEqual(["2026-11-29", "2026-12-06"]);
+    expect(res!.newEntrantsTop5Count).toBe(0);
   });
 
   it("computes standard DOJ/FTC classic HHI (0..10000), bands, and ENP", () => {
@@ -262,13 +281,30 @@ describe("GenRank v7.2 OpenCheck v2 analytics engine", () => {
       ],
       domains: [],
     };
-    const matrix = buildCitationMatrix(raw, BASE_MODELS.slice(0, 2), "medical");
+    const natAvgs = computeRegionalSourceAverages({
+      scope: "regional",
+      types: [
+        {
+          type: "portal",
+          by_model: [
+            { model_id: "serpapi/naver-ai-overview", responses: 25, questions: 25, answers: 100 },
+            { model_id: "openai/gpt-5", responses: 5, questions: 5, answers: 100 },
+          ],
+        },
+      ],
+    });
+    expect(natAvgs.portal).toBe(15);
+
+    const matrix = buildCitationMatrix(raw, BASE_MODELS.slice(0, 2), "medical", natAvgs);
     expect(matrix).toHaveLength(2);
     expect(matrix[0].type).toBe("portal");
     expect(matrix[0].totalSharePct).toBe(45);
+    expect(matrix[0].nationalAvgPct).toBe(15);
+    expect(matrix[0].deltaVsNationalPct).toBe(30);
     expect(matrix[0].cells[0].sharePct).toBe(80);
     expect(matrix[0].cells[1].sharePct).toBe(10);
     expect(matrix[1].cells[1].sharePct).toBe(50);
+    expect(matrix[1].deltaVsNationalPct).toBeNull();
   });
 
   it("enforces medical playbook safety (의료법 제56조) and excludes café copy", () => {
@@ -327,6 +363,7 @@ describe("GenRank v7.2 OpenCheck v2 analytics engine", () => {
     expect(verdict.winner).toBe("B");
     expect(verdict.headline).toContain("마포구가");
     expect(verdict.headline).not.toContain("이(가)");
+    expect(verdict.takeaway).toContain("결론:");
     expect(verdict.cautions.some((c) => c.includes("의료법 제56조"))).toBe(true);
   });
 
