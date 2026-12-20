@@ -37,6 +37,7 @@ export function CitationMatrix({
   nationalBenchmarkDomains,
 }: CitationMatrixProps) {
   const modelHeaders = citationMatrix[0]?.cells ?? [];
+  const hasNationalDelta = citationMatrix.some((r) => typeof r.deltaVsNationalPct === "number");
   const playbookLabel = getPlaybookDomainLabel(regionA.playbookDomain);
 
   return (
@@ -201,49 +202,84 @@ export function CitationMatrix({
                     </th>
                   ))}
                   <th className="py-2 pl-2 text-right font-semibold">전체</th>
+                  {hasNationalDelta && (
+                    <th className="py-2 pl-2 text-right font-semibold whitespace-nowrap">전국 대비</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--line)]">
-                {citationMatrix.slice(0, 7).map((row) => (
-                  <tr key={row.type}>
-                    <td className="py-1.5 pr-3 font-medium whitespace-nowrap">{row.labelKo}</td>
-                    {row.cells.map((cell) => (
-                      <td key={cell.modelId} className="p-1 text-center">
-                        <span
-                          className="tabular-nums inline-flex min-w-[44px] items-center justify-center px-1.5 py-1 text-[11px] font-semibold"
-                          style={{
-                            backgroundColor: heatBg(cell.sharePct),
-                            color: heatText(cell.sharePct),
-                          }}
-                          title={`${cell.responses}/${cell.answers} 응답`}
-                        >
-                          {cell.sharePct}%
-                        </span>
+                {citationMatrix.slice(0, 7).map((row) => {
+                  const delta = row.deltaVsNationalPct;
+                  return (
+                    <tr key={row.type}>
+                      <td className="py-1.5 pr-3 font-medium whitespace-nowrap">{row.labelKo}</td>
+                      {row.cells.map((cell) => (
+                        <td key={cell.modelId} className="p-1 text-center">
+                          <span
+                            className="tabular-nums inline-flex min-w-[44px] items-center justify-center px-1.5 py-1 text-[11px] font-semibold"
+                            style={{
+                              backgroundColor: heatBg(cell.sharePct),
+                              color: heatText(cell.sharePct),
+                            }}
+                            title={`${cell.responses}/${cell.answers} 응답`}
+                          >
+                            {cell.sharePct}%
+                          </span>
+                        </td>
+                      ))}
+                      <td className="tabular-nums py-1.5 pl-2 text-right font-bold">
+                        {row.totalSharePct}%
                       </td>
-                    ))}
-                    <td className="tabular-nums py-1.5 pl-2 text-right font-bold">
-                      {row.totalSharePct}%
-                    </td>
-                  </tr>
-                ))}
+                      {hasNationalDelta && (
+                        <td
+                          className={`tabular-nums py-1.5 pl-2 text-right whitespace-nowrap ${
+                            typeof delta === "number" && delta >= 8
+                              ? "font-bold text-emerald-800"
+                              : typeof delta === "number" && delta <= -8
+                                ? "font-medium text-stone-500"
+                                : "text-[var(--muted)]"
+                          }`}
+                          title={
+                            typeof row.nationalAvgPct === "number"
+                              ? `전국 지역 평균 ${row.nationalAvgPct}%`
+                              : undefined
+                          }
+                        >
+                          {typeof delta === "number"
+                            ? `${delta > 0 ? "+" : ""}${delta}%p`
+                            : "-"}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
+          {hasNationalDelta && (
+            <p className="mt-1.5 text-[10px] text-[var(--muted)]">
+              전국 대비: 전체 지역 지수 평균(`/sources?scope=regional`) 대비 해당 업종의 인용률 편차(%p)
+            </p>
+          )}
 
           {nationalBenchmarkDomains.length > 0 && (
             <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[var(--line)] pt-3">
               <span className="text-[11px] font-semibold text-[var(--muted)]">
                 전국 {regionA.leafNameKo} 대표 인용 도메인:
               </span>
-              {nationalBenchmarkDomains.slice(0, 6).map((d) => (
-                <span
-                  key={d.domain}
-                  className="border border-[var(--line)] bg-[var(--paper)] px-2 py-0.5 text-[11px]"
-                >
-                  {d.domain}{" "}
-                  <strong className="tabular-nums text-[var(--muted)]">({d.responses}건)</strong>
-                </span>
-              ))}
+              {nationalBenchmarkDomains.slice(0, 6).map((d) => {
+                const label = formatDisplayDomain(d.domain);
+                return (
+                  <span
+                    key={d.domain}
+                    title={label !== d.domain ? d.domain : undefined}
+                    className="border border-[var(--line)] bg-[var(--paper)] px-2 py-0.5 text-[11px]"
+                  >
+                    {label}{" "}
+                    <strong className="tabular-nums text-[var(--muted)]">({d.responses}건)</strong>
+                  </span>
+                );
+              })}
             </div>
           )}
         </div>

@@ -5,7 +5,11 @@ import { shortModelName } from "@/lib/analytics";
 import type { EntityOverviewResponse, EntityScoreRow, RegionAnalysis } from "@/lib/types";
 
 interface EntityAutopsyDrawerProps {
-  target: { entity: EntityScoreRow; region: RegionAnalysis } | null;
+  target: {
+    entity: EntityScoreRow;
+    region: RegionAnalysis | null;
+    regionIdOverride?: string | null;
+  } | null;
   regionNameBySlug?: Record<string, string>;
   weekKey?: string | null;
   onClose: () => void;
@@ -35,8 +39,9 @@ export function EntityAutopsyDrawer({
 
     const params = new URLSearchParams({
       id: target.entity.id,
-      regionId: target.region.regionId,
     });
+    const effectiveRegionId = target.regionIdOverride ?? target.region?.regionId ?? null;
+    if (effectiveRegionId) params.set("regionId", effectiveRegionId);
     if (weekKey) params.set("w", weekKey);
 
     fetch(`/api/genrank/entity?${params.toString()}`, { signal: controller.signal })
@@ -73,6 +78,20 @@ export function EntityAutopsyDrawer({
   const parent = overview?.entity.parent;
   const isFranchise =
     parent && parent.name && parent.name.trim() !== overview?.entity.name.trim();
+  const headerRegion =
+    region?.regionNameKo ?? overview?.entity.region?.name_ko ?? "전국 통합";
+  const displayScore =
+    entity.currentWeekScore > 0
+      ? entity.currentWeekScore.toFixed(1)
+      : overview?.regions?.[0]?.score !== undefined
+        ? overview.regions[0].score.toFixed(1)
+        : "-";
+  const displayMeanRank =
+    entity.meanRank4w !== null
+      ? `${entity.meanRank4w.toFixed(1)}위`
+      : overview?.questions?.[0]?.mean_rank != null
+        ? `${overview.questions[0].mean_rank.toFixed(1)}위`
+        : "-";
 
   return (
     <div
@@ -89,7 +108,7 @@ export function EntityAutopsyDrawer({
         <div className="flex items-start justify-between border-b border-[var(--line)] pb-3">
           <div>
             <p className="text-[11px] font-semibold tracking-wider text-[var(--muted)] uppercase">
-              Competitor Autopsy · {region.regionNameKo}
+              Competitor Autopsy · {headerRegion}
             </p>
             <h2 className="mt-0.5 text-lg font-extrabold">{entity.name}</h2>
           </div>
@@ -106,10 +125,10 @@ export function EntityAutopsyDrawer({
         {/* Summary metrics already in memory */}
         <div className="mt-4 grid grid-cols-3 gap-2 border border-[var(--line)] bg-white p-3 text-center">
           <div>
-            <div className="text-[11px] text-[var(--muted)]">이번 주 점수</div>
-            <div className="tabular-nums text-base font-bold">
-              {entity.currentWeekScore.toFixed(1)}
+            <div className="text-[11px] text-[var(--muted)]">
+              {entity.currentWeekScore > 0 ? "이번 주 점수" : "최고 지역 점수"}
             </div>
+            <div className="tabular-nums text-base font-bold">{displayScore}</div>
           </div>
           <div>
             <div className="text-[11px] text-[var(--muted)]">4주 언급률</div>
@@ -119,9 +138,7 @@ export function EntityAutopsyDrawer({
           </div>
           <div>
             <div className="text-[11px] text-[var(--muted)]">4주 평균 순위</div>
-            <div className="tabular-nums text-base font-bold">
-              {entity.meanRank4w !== null ? `${entity.meanRank4w.toFixed(1)}위` : "-"}
-            </div>
+            <div className="tabular-nums text-base font-bold">{displayMeanRank}</div>
           </div>
         </div>
 
@@ -166,8 +183,10 @@ export function EntityAutopsyDrawer({
             </div>
 
             {(() => {
-              const matchedQ = overview.questions?.find((q) => q.slug === region.questionSlug);
-              const activeModelIds = new Set(region.models.map((m) => m.modelId));
+              const matchedQ = region
+                ? overview.questions?.find((q) => q.slug === region.questionSlug)
+                : overview.questions?.[0];
+              const activeModelIds = new Set(region?.models.map((m) => m.modelId) ?? []);
               const models = (matchedQ?.models ?? []).filter(
                 (m) => activeModelIds.size === 0 || activeModelIds.has(m.model_id) || m.trials >= 2
               );

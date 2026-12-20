@@ -8,7 +8,8 @@ interface MarketQuadrantProps {
 }
 
 function getDemandPlotValue(r: RegionAnalysis): number | null {
-  return r.demand?.rankScore ?? r.demand?.naverMobile ?? r.demand?.naverPc ?? null;
+  // Strict 0..100 rankScore ONLY (no mixed-scale fallback with raw search volume)
+  return r.demand?.rankScore ?? null;
 }
 
 export function MarketQuadrant({ regionA, regionB }: MarketQuadrantProps) {
@@ -37,7 +38,31 @@ export function MarketQuadrant({ regionA, regionB }: MarketQuadrantProps) {
   const pts = [
     { key: "A", region: regionA, demand: demA, color: "#1d4ed8" },
     { key: "B", region: regionB, demand: demB, color: "#c2410c" },
-  ].filter((p): p is { key: string; region: RegionAnalysis; demand: number; color: string } => p.demand !== null);
+  ]
+    .filter(
+      (p): p is { key: string; region: RegionAnalysis; demand: number; color: string } =>
+        p.demand !== null
+    )
+    .map((p) => ({
+      ...p,
+      cx: xFor(p.demand),
+      cy: yFor(p.region.entrenchmentScore),
+      labelDy: 3.5,
+    }));
+
+  // Avoid A/B label collision when two districts sit close together
+  if (pts.length === 2) {
+    const [p1, p2] = pts;
+    if (Math.abs(p1.cx - p2.cx) < 105 && Math.abs(p1.cy - p2.cy) < 18) {
+      if (p1.cy <= p2.cy) {
+        p1.labelDy = -11;
+        p2.labelDy = 15;
+      } else {
+        p2.labelDy = -11;
+        p1.labelDy = 15;
+      }
+    }
+  }
 
   return (
     <section className="print-break-avoid border border-[var(--line)] bg-white p-4 sm:p-5">
@@ -90,7 +115,7 @@ export function MarketQuadrant({ regionA, regionB }: MarketQuadrantProps) {
           <line x1={midX} x2={midX} y1={padT} y2={height - padB} stroke="#a8a29e" strokeDasharray="3 3" />
           <line x1={padL} x2={width - padR} y1={midY} y2={midY} stroke="#a8a29e" strokeDasharray="3 3" />
 
-          {/* Quadrant corner labels */}
+          {/* Quadrant corner labels — 100% aligned with classifyMarketQuadrant (40, 50) */}
           <text x={padL + 6} y={padT + 13} fontSize="9.5" fill="#57534e" fontWeight="600">
             저수요·저고착 니치
           </text>
@@ -98,7 +123,7 @@ export function MarketQuadrant({ regionA, regionB }: MarketQuadrantProps) {
             고수요·고분산 격전지
           </text>
           <text x={padL + 6} y={height - padB - 6} fontSize="9.5" fill="#57534e" fontWeight="600">
-            고착 철옹성
+            저수요·고착 주의
           </text>
           <text x={width - padR - 6} y={height - padB - 6} textAnchor="end" fontSize="9.5" fill="#92400e" fontWeight="600">
             고수요·고착 격전지
@@ -106,7 +131,7 @@ export function MarketQuadrant({ regionA, regionB }: MarketQuadrantProps) {
 
           {/* Axis captions */}
           <text x={padL + plotW / 2} y={height - 8} textAnchor="middle" fontSize="10" fill="#57534e">
-            검색 수요 지수 (낮음 → 높음 · GenRank rankScore/검색량)
+            검색 수요 지수 (낮음 → 높음 · GenRank rankScore 0~100)
           </text>
           <text
             x={13}
@@ -121,15 +146,23 @@ export function MarketQuadrant({ regionA, regionB }: MarketQuadrantProps) {
 
           {/* Region markers */}
           {pts.map((p) => {
-            const cx = xFor(p.demand);
-            const cy = yFor(p.region.entrenchmentScore);
-            const alignRight = cx > width - padR - 85;
+            const alignRight = p.cx > width - padR - 90;
+            const textX = p.labelDy !== 3.5 ? p.cx : alignRight ? p.cx - 11 : p.cx + 11;
+            const anchor = p.labelDy !== 3.5 ? "middle" : alignRight ? "end" : "start";
             return (
               <g key={p.key}>
-                <circle cx={cx} cy={cy} r="7.5" fill={p.color} fillOpacity="0.92" stroke="#ffffff" strokeWidth="2" />
+                <circle
+                  cx={p.cx}
+                  cy={p.cy}
+                  r="7.5"
+                  fill={p.color}
+                  fillOpacity="0.92"
+                  stroke="#ffffff"
+                  strokeWidth="2"
+                />
                 <text
-                  x={cx}
-                  y={cy + 3.2}
+                  x={p.cx}
+                  y={p.cy + 3.2}
                   textAnchor="middle"
                   fontSize="8.5"
                   fontWeight="800"
@@ -138,9 +171,9 @@ export function MarketQuadrant({ regionA, regionB }: MarketQuadrantProps) {
                   {p.key}
                 </text>
                 <text
-                  x={alignRight ? cx - 11 : cx + 11}
-                  y={cy + 3.5}
-                  textAnchor={alignRight ? "end" : "start"}
+                  x={textX}
+                  y={Math.max(padT + 10, Math.min(height - padB - 4, p.cy + p.labelDy))}
+                  textAnchor={anchor}
                   fontSize="10"
                   fontWeight="700"
                   fill={p.color}

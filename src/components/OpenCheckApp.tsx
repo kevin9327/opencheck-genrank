@@ -10,6 +10,7 @@ import { HistoryBumpChart } from "./HistoryBumpChart";
 import { IncumbentTable } from "./IncumbentTable";
 import { MarketQuadrant } from "./MarketQuadrant";
 import { MetricCompareBar } from "./MetricCompareBar";
+import { StoreSearchPanel } from "./StoreSearchPanel";
 import type {
   CitationMatrixRow,
   ComparisonVerdict,
@@ -60,6 +61,7 @@ interface CatalogData {
 
 interface CompareApiResponse {
   verdict: ComparisonVerdict;
+  partialWarnings?: string[];
   citationMatrix: CitationMatrixRow[];
   citationMatrixWeek: string | null;
   nationalBenchmarkDomains: Array<{
@@ -82,12 +84,13 @@ function buildMarkdownReport(verdict: ComparisonVerdict): string {
     ``,
     `## 최종 상대 판정`,
     `**${verdict.headline}**`,
+    verdict.takeaway,
     ...verdict.reasons.map((r) => `- ${r}`),
     ``,
     `## 핵심 진입장벽 지표`,
     `| 지표 | ${regionA.regionNameKo} | ${regionB.regionNameKo} |`,
     `|---|---|---|`,
-    `| AI 추천 틈새 지수 (상대 참고) | ${regionA.entryGapScore}점 (${regionA.entryGrade}) | ${regionB.entryGapScore}점 (${regionB.entryGrade}) |`,
+    `| 포지셔닝 / 틈새 지수 | ${regionA.entryGapScore}점 (${regionA.marketQuadrant} · ${regionA.entryGrade}) | ${regionB.entryGapScore}점 (${regionB.marketQuadrant} · ${regionB.entryGrade}) |`,
     `| 기존 강자 고착도 (낮을수록 유리) | ${regionA.entrenchmentScore}점 | ${regionB.entrenchmentScore}점 |`,
     `| 4주 상위 3곳 점유율 (CR3) | ${regionA.top3SharePct}% | ${regionB.top3SharePct}% |`,
     `| 표준 HHI (0~10,000) / 실질 경쟁사 | ${regionA.hhiClassic} / ${regionA.effectiveCompetitors}곳 | ${regionB.hhiClassic} / ${regionB.effectiveCompetitors}곳 |`,
@@ -153,7 +156,8 @@ export function OpenCheckApp() {
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const [autopsyTarget, setAutopsyTarget] = useState<{
     entity: EntityScoreRow;
-    region: RegionAnalysis;
+    region: RegionAnalysis | null;
+    regionIdOverride?: string | null;
   } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -392,7 +396,12 @@ export function OpenCheckApp() {
       compareData.verdict.regionB.regionId === regionBId
     ) {
       const flipped = compareRegions(compareData.verdict.regionB, compareData.verdict.regionA);
-      setCompareData({ ...compareData, verdict: flipped });
+      // Preserve server-side partialWarnings across client-side 0-API swaps
+      setCompareData({
+        ...compareData,
+        verdict: flipped,
+        partialWarnings: compareData.partialWarnings ?? [],
+      });
       if (typeof window !== "undefined") {
         const url = new URL(window.location.href);
         url.searchParams.set("leaf", leafKey);
@@ -664,6 +673,17 @@ export function OpenCheckApp() {
         )}
       </section>
 
+      {/* Lazy Store / Transfer-Listing AI Diagnostic Search (0 API calls on initial load) */}
+      {!catalogLoading && !catalogError && (
+        <StoreSearchPanel
+          regionA={verdict?.regionA ?? null}
+          regionB={verdict?.regionB ?? null}
+          onSelectEntity={(entity, region, regionIdOverride) =>
+            setAutopsyTarget({ entity, region, regionIdOverride })
+          }
+        />
+      )}
+
       {telemetry?.staleAt && (
         <div className="mt-4 border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
           안내: GenRank.com 지수 갱신 또는 한도 보호로 이전 캐시 응답(
@@ -699,13 +719,20 @@ export function OpenCheckApp() {
 
       {!compareLoading && verdict && (
         <main className={`mt-6 space-y-8 ${isDirtySelection ? "opacity-60 transition-opacity" : ""}`}>
-          {verdict.dataSkewWarnings.length > 0 && (
-            <div className="border-l-4 border-l-amber-600 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-              {verdict.dataSkewWarnings.map((w, i) => (
-                <div key={i}>• {w}</div>
-              ))}
-            </div>
-          )}
+          {(() => {
+            const warnings = [
+              ...verdict.dataSkewWarnings,
+              ...(compareData?.partialWarnings ?? []),
+            ];
+            if (warnings.length === 0) return null;
+            return (
+              <div className="border-l-4 border-l-amber-600 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+                {warnings.map((w, i) => (
+                  <div key={i}>• {w}</div>
+                ))}
+              </div>
+            );
+          })()}
 
           {/* 1. Final Verdict Banner */}
           <section className="print-break-avoid border-2 border-[var(--ink)] bg-white p-5 sm:p-6">
@@ -724,6 +751,11 @@ export function OpenCheckApp() {
                 <h2 className="mt-2.5 text-xl font-extrabold tracking-tight sm:text-2xl">
                   {verdict.headline}
                 </h2>
+                {verdict.takeaway && (
+                  <p className="mt-1.5 max-w-2xl text-xs font-medium leading-relaxed text-stone-700 sm:text-sm">
+                    {verdict.takeaway}
+                  </p>
+                )}
               </div>
 
               <div className="no-print flex flex-wrap gap-2">
