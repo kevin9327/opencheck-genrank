@@ -1020,10 +1020,11 @@ export function compareRegions(
   }
 
   const topChannelTakeaway = fav.citationTypes[0]?.labelKo ?? "지도·플레이스";
+  const favObjSuffix = josa(fav.regionNameKo, "을", "를").slice(fav.regionNameKo.length);
   const takeaway =
     winner === "TIE"
       ? `결론: AI 추천 여건은 비슷합니다(${regionA.marketQuadrant} vs ${regionB.marketQuadrant}). 권리금·임대료 조건이 유리한 쪽을 고르고 '${topChannelTakeaway}' 중심으로 선점하세요.`
-      : `결론: ${josa(fav.regionNameKo, "을", "를")}(${fav.marketQuadrant}) 우선 검토하되, 1위(${fav.incumbents[0]?.name ?? "기존 강자"})와 겹치지 않는 콘셉트로 '${topChannelTakeaway}'부터 공략하세요.`;
+      : `결론: ${fav.regionNameKo}(${fav.marketQuadrant})${favObjSuffix} 우선 검토하되, 1위(${fav.incumbents[0]?.name ?? "기존 강자"})와 겹치지 않는 콘셉트로 '${topChannelTakeaway}'부터 공략하세요.`;
 
   return {
     winner,

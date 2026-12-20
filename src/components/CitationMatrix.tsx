@@ -258,7 +258,7 @@ export function CitationMatrix({
           </div>
           {hasNationalDelta && (
             <p className="mt-1.5 text-[10px] text-[var(--muted)]">
-              전국 대비: 전체 지역 지수 평균(`/sources?scope=regional`) 대비 해당 업종의 인용률 편차(%p)
+              전국 대비: 전체 지역 지수 평균(GenRank 지역 출처 지수) 대비 해당 업종의 인용률 편차(%p)
             </p>
           )}
 

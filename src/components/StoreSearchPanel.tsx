@@ -92,6 +92,8 @@ export function StoreSearchPanel({
 
       <form onSubmit={(e) => void handleSearch(e)} className="mt-3 flex flex-col gap-2 sm:flex-row">
         <input
+          id="store-search-input"
+          name="storeQuery"
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -100,6 +102,8 @@ export function StoreSearchPanel({
           className="min-h-[40px] flex-1 border border-[var(--line-strong)] bg-[var(--paper)] px-3 text-xs focus:border-[var(--ink)] focus:outline-none"
         />
         <select
+          id="store-search-scope"
+          name="storeScope"
           aria-label="검색 지역 범위"
           value={scope}
           onChange={(e) => setScope(e.target.value as "all" | "a" | "b")}

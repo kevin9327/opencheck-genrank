@@ -204,7 +204,9 @@ export function EntityAutopsyDrawer({
                       const pct = m.trials > 0 ? Math.round((m.mentions / m.trials) * 100) : 0;
                       const isBlindSpot = m.mentions === 0;
                       const isRetired =
-                        activeModelIds.size > 0 && !activeModelIds.has(m.model_id);
+                        (activeModelIds.size > 0 && !activeModelIds.has(m.model_id)) ||
+                        /bing-copilot|google-ai-mode/i.test(m.model_id) ||
+                        m.trials <= 1;
                       return (
                         <li key={m.model_id}>
                           <div className="flex items-center justify-between">
