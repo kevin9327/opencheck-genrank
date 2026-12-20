@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { compareRegions } from "@/lib/analytics";
 import { AiJuryPanel } from "./AiJuryPanel";
 import { CitationMatrix } from "./CitationMatrix";
 import { EntityAutopsyDrawer } from "./EntityAutopsyDrawer";
 import { EntrySimulator } from "./EntrySimulator";
 import { HistoryBumpChart } from "./HistoryBumpChart";
 import { IncumbentTable } from "./IncumbentTable";
+import { MarketQuadrant } from "./MarketQuadrant";
 import { MetricCompareBar } from "./MetricCompareBar";
 import type {
   CitationMatrixRow,
@@ -164,29 +166,32 @@ export function OpenCheckApp() {
     return () => window.clearInterval(t);
   }, [cooldownSec]);
 
-  const runCompare = useCallback(async (leaf: string, a: string, b: string, pushUrl = true) => {
-    if (!leaf || !a || !b || a === b) return;
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
+  const runCompare = useCallback(
+    async (leaf: string, a: string, b: string, pushUrl = true, weekParam?: string | null) => {
+      if (!leaf || !a || !b || a === b) return;
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
 
-    setCompareLoading(true);
-    setCompareError(null);
-    setAutopsyTarget(null);
+      setCompareLoading(true);
+      setCompareError(null);
+      setAutopsyTarget(null);
 
-    if (pushUrl && typeof window !== "undefined") {
-      const url = new URL(window.location.href);
-      url.searchParams.set("leaf", leaf);
-      url.searchParams.set("a", a);
-      url.searchParams.set("b", b);
-      window.history.replaceState({}, "", url.toString());
-    }
+      if (pushUrl && typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        url.searchParams.set("leaf", leaf);
+        url.searchParams.set("a", a);
+        url.searchParams.set("b", b);
+        window.history.replaceState({}, "", url.toString());
+      }
 
-    try {
-      const params = new URLSearchParams({ leaf, a, b });
-      const res = await fetch(`/api/genrank/compare?${params.toString()}`, {
-        signal: controller.signal,
-      });
+      try {
+        const params = new URLSearchParams({ leaf, a, b });
+        const wk = weekParam ?? catalog?.latestCompletedWeek ?? null;
+        if (wk) params.set("w", wk);
+        const res = await fetch(`/api/genrank/compare?${params.toString()}`, {
+          signal: controller.signal,
+        });
       const json = await res.json();
       if (controller.signal.aborted) return;
       if (!res.ok) {
@@ -211,7 +216,7 @@ export function OpenCheckApp() {
     } finally {
       if (!controller.signal.aborted) setCompareLoading(false);
     }
-  }, []);
+  }, [catalog?.latestCompletedWeek]);
 
   const loadCatalog = useCallback(async () => {
     setCatalogLoading(true);
@@ -253,13 +258,13 @@ export function OpenCheckApp() {
         setLeafKey(qLeaf);
         setRegionAId(qA);
         setRegionBId(qB);
-        void runCompare(qLeaf, qA, qB, false);
+        void runCompare(qLeaf, qA, qB, false, data.latestCompletedWeek);
       } else if (data.presets.length > 0) {
         const p = data.presets[0];
         setLeafKey(p.leafKey);
         setRegionAId(p.regionAId);
         setRegionBId(p.regionBId);
-        void runCompare(p.leafKey, p.regionAId, p.regionBId, false);
+        void runCompare(p.leafKey, p.regionAId, p.regionBId, false, data.latestCompletedWeek);
       }
     } catch {
       setCatalogError({
@@ -338,6 +343,33 @@ export function OpenCheckApp() {
     return catalog.regions.filter((r) => allowed.has(r.id));
   }, [catalog, selectedCategory]);
 
+  const regionNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of catalog?.regions ?? []) {
+      map.set(r.id, r.nameKo);
+    }
+    return map;
+  }, [catalog]);
+
+  const regionNameBySlug = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const r of catalog?.regions ?? []) {
+      map[r.slug] = r.nameKo;
+    }
+    return map;
+  }, [catalog]);
+
+  const groupedRegions = useMemo(() => {
+    const groups = new Map<string, CatalogRegion[]>();
+    for (const r of availableRegions) {
+      const groupName = (r.parentId && regionNameById.get(r.parentId)) || "시·도 / 기타";
+      const list = groups.get(groupName) ?? [];
+      list.push(r);
+      groups.set(groupName, list);
+    }
+    return Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0], "ko"));
+  }, [availableRegions, regionNameById]);
+
   const handleCategoryChange = (nextLeaf: string) => {
     const pair = resolveRegionsForLeaf(nextLeaf, regionAId, regionBId);
     setLeafKey(nextLeaf);
@@ -345,12 +377,32 @@ export function OpenCheckApp() {
     setRegionBId(pair.b);
   };
 
+  // Instant client-side swap (0 API calls) when flipping the active pair
   const handleSwap = () => {
     if (!regionAId || !regionBId || regionAId === regionBId) return;
     const nextA = regionBId;
     const nextB = regionAId;
     setRegionAId(nextA);
     setRegionBId(nextB);
+
+    if (
+      compareData &&
+      compareData.verdict.regionA.leafKey === leafKey &&
+      compareData.verdict.regionA.regionId === regionAId &&
+      compareData.verdict.regionB.regionId === regionBId
+    ) {
+      const flipped = compareRegions(compareData.verdict.regionB, compareData.verdict.regionA);
+      setCompareData({ ...compareData, verdict: flipped });
+      if (typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        url.searchParams.set("leaf", leafKey);
+        url.searchParams.set("a", nextA);
+        url.searchParams.set("b", nextB);
+        window.history.replaceState({}, "", url.toString());
+      }
+      return;
+    }
+
     void runCompare(leafKey, nextA, nextB);
   };
 
@@ -532,10 +584,14 @@ export function OpenCheckApp() {
                   onChange={(e) => setRegionAId(e.target.value)}
                   className="mt-1 min-h-[42px] w-full border border-[var(--region-a)] bg-white px-2.5 text-sm font-medium focus:outline-none"
                 >
-                  {availableRegions.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.nameKo}
-                    </option>
+                  {groupedRegions.map(([group, list]) => (
+                    <optgroup key={group} label={group}>
+                      {list.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.nameKo}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>
@@ -566,10 +622,14 @@ export function OpenCheckApp() {
                   onChange={(e) => setRegionBId(e.target.value)}
                   className="mt-1 min-h-[42px] w-full border border-[var(--region-b)] bg-white px-2.5 text-sm font-medium focus:outline-none"
                 >
-                  {availableRegions.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.nameKo}
-                    </option>
+                  {groupedRegions.map(([group, list]) => (
+                    <optgroup key={group} label={group}>
+                      {list.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.nameKo}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>
@@ -676,8 +736,10 @@ export function OpenCheckApp() {
                 </button>
                 <button
                   type="button"
+                  disabled={isDirtySelection}
+                  title={isDirtySelection ? "새 판정을 먼저 실행해 주세요" : undefined}
                   onClick={() => void handleCopyMarkdown()}
-                  className="min-h-[38px] border border-[var(--line-strong)] bg-[var(--paper)] px-3 text-xs font-semibold hover:bg-stone-100"
+                  className="min-h-[38px] border border-[var(--line-strong)] bg-[var(--paper)] px-3 text-xs font-semibold hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   마크다운 복사
                 </button>
@@ -728,13 +790,17 @@ export function OpenCheckApp() {
                       </div>
                       <div className="mt-0.5 text-lg font-extrabold">{region.regionNameKo}</div>
                       <div className="mt-0.5 text-xs text-[var(--muted)]">
-                        등급: <strong className="text-[var(--ink)]">{region.entryGrade}</strong> ·
+                        <strong className="text-[var(--ink)]">{region.marketQuadrant}</strong> ·{" "}
                         활성 AI {region.activeModelCount}/{region.totalModelCount}곳
-                        {region.demand?.naverPc != null && (
-                          <span className="ml-1.5 tabular-nums">
-                            · 검색수요지수 {region.demand.naverPc}
-                          </span>
-                        )}
+                        {(() => {
+                          const parts: string[] = [];
+                          if (region.demand?.naverMobile != null) parts.push(`모바일 ${region.demand.naverMobile}`);
+                          if (region.demand?.naverPc != null) parts.push(`PC ${region.demand.naverPc}`);
+                          if (region.demand?.google != null) parts.push(`구글 ${region.demand.google}`);
+                          return parts.length > 0 ? (
+                            <span className="ml-1.5 tabular-nums">· 검색량 {parts.join("/")}</span>
+                          ) : null;
+                        })()}
                       </div>
                     </div>
                     <div className="text-right">
@@ -776,12 +842,20 @@ export function OpenCheckApp() {
             </div>
           </section>
 
-          {/* 2. Three Reconciled Entry-Barrier Indicators */}
+          {/* 2. Two-Axis Positioning Quadrant (Demand × Entrenchment) */}
+          <MarketQuadrant regionA={verdict.regionA} regionB={verdict.regionB} />
+
+          {/* 3. Three Reconciled Entry-Barrier Indicators */}
           <section className="print-break-avoid">
             <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
               <h2 className="text-lg font-bold tracking-tight">
                 3대 AI 진입장벽 지표 대조 (4주 집계 {verdict.regionA.windowFrom} ~{" "}
-                {verdict.regionA.windowTo})
+                {verdict.regionA.windowTo}
+                {verdict.regionB.windowFrom !== verdict.regionA.windowFrom ||
+                verdict.regionB.windowTo !== verdict.regionA.windowTo
+                  ? ` / B: ${verdict.regionB.windowFrom} ~ ${verdict.regionB.windowTo}`
+                  : ""}
+                )
               </h2>
               <span className="text-xs text-[var(--muted)]">
                 틈새 지수 = 0.50×(100-고착도) + 0.35×분열도 + 0.15×변동성
@@ -855,7 +929,12 @@ export function OpenCheckApp() {
       )}
 
       {/* Lazy On-Click Competitor Autopsy Drawer */}
-      <EntityAutopsyDrawer target={autopsyTarget} onClose={() => setAutopsyTarget(null)} />
+      <EntityAutopsyDrawer
+        target={autopsyTarget}
+        regionNameBySlug={regionNameBySlug}
+        weekKey={catalog?.latestCompletedWeek ?? null}
+        onClose={() => setAutopsyTarget(null)}
+      />
 
       {/* Footer with attribution & real quota telemetry */}
       <footer className="mt-12 border-t border-[var(--line)] pt-5 text-xs text-[var(--muted)]">
@@ -867,7 +946,14 @@ export function OpenCheckApp() {
           </div>
           {telemetry && (
             <div className="tabular-nums flex flex-wrap items-center gap-2 text-[11px]">
-              <span>캐시: {telemetry.cacheHit ? "HIT" : "LIVE"}</span>
+              <span>
+                캐시:{" "}
+                {telemetry.totalSubRequests && telemetry.totalSubRequests > 1
+                  ? `${telemetry.cacheHitCount ?? 0}/${telemetry.totalSubRequests} HIT`
+                  : telemetry.cacheHit
+                    ? "HIT"
+                    : "LIVE"}
+              </span>
               {telemetry.dailyRemaining !== null && (
                 <span>
                   · 일간 {telemetry.dailyRemaining}

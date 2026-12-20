@@ -134,9 +134,20 @@ function RegionBumpSvg({
               .sort((a, b) => a.rawY - b.rawY);
 
             const minGap = 13;
+            const maxLabelY = height - 12;
+            // Push down when overlapping
             for (let i = 1; i < rawLabels.length; i++) {
               if (rawLabels[i].y - rawLabels[i - 1].y < minGap) {
                 rawLabels[i].y = rawLabels[i - 1].y + minGap;
+              }
+            }
+            // Clamp from bottom up so trailing labels never stack at the floor
+            if (rawLabels.length > 0 && rawLabels[rawLabels.length - 1].y > maxLabelY) {
+              rawLabels[rawLabels.length - 1].y = maxLabelY;
+              for (let i = rawLabels.length - 2; i >= 0; i--) {
+                if (rawLabels[i + 1].y - rawLabels[i].y < minGap) {
+                  rawLabels[i].y = Math.max(padTop, rawLabels[i + 1].y - minGap);
+                }
               }
             }
             const labelYMap = new Map(rawLabels.map((l) => [l.entityId, l.y]));

@@ -1,5 +1,6 @@
 "use client";
 
+import { formatDisplayDomain } from "@/lib/analytics";
 import { getPlaybookDomainLabel } from "@/lib/playbooks";
 import type { CitationMatrixRow, RegionAnalysis } from "@/lib/types";
 
@@ -133,15 +134,19 @@ export function CitationMatrix({
                   최다 인용 도메인 TOP 5 (URL 기준)
                 </div>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {region.topDomains.slice(0, 5).map((d) => (
-                    <span
-                      key={d.domain}
-                      className="border border-[var(--line)] bg-[var(--paper)] px-2 py-0.5 text-[11px]"
-                    >
-                      {d.domain}{" "}
-                      <strong className="tabular-nums">{Math.round(d.share * 100)}%</strong>
-                    </span>
-                  ))}
+                  {region.topDomains.slice(0, 5).map((d) => {
+                    const label = formatDisplayDomain(d.domain);
+                    return (
+                      <span
+                        key={d.domain}
+                        title={label !== d.domain ? d.domain : undefined}
+                        className="border border-[var(--line)] bg-[var(--paper)] px-2 py-0.5 text-[11px]"
+                      >
+                        {label}{" "}
+                        <strong className="tabular-nums">{Math.round(d.share * 100)}%</strong>
+                      </span>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -182,7 +187,10 @@ export function CitationMatrix({
             )}
           </div>
 
-          <div className="mt-3 overflow-x-auto">
+          <p className="mt-2 text-[10px] font-medium text-[var(--muted)] sm:hidden">
+            ← 표를 좌우로 스크롤하면 전체 AI 열을 볼 수 있습니다 →
+          </p>
+          <div className="mt-1.5 overflow-x-auto sm:mt-3">
             <table className="w-full border-collapse text-xs">
               <thead>
                 <tr className="border-b border-[var(--line)] text-[11px] text-[var(--muted)]">
@@ -192,7 +200,7 @@ export function CitationMatrix({
                       {h.modelShort}
                     </th>
                   ))}
-                  <th className="py-2 pl-2 text-right font-semibold">평균</th>
+                  <th className="py-2 pl-2 text-right font-semibold">전체</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--line)]">

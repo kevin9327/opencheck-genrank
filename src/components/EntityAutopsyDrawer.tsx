@@ -6,10 +6,17 @@ import type { EntityOverviewResponse, EntityScoreRow, RegionAnalysis } from "@/l
 
 interface EntityAutopsyDrawerProps {
   target: { entity: EntityScoreRow; region: RegionAnalysis } | null;
+  regionNameBySlug?: Record<string, string>;
+  weekKey?: string | null;
   onClose: () => void;
 }
 
-export function EntityAutopsyDrawer({ target, onClose }: EntityAutopsyDrawerProps) {
+export function EntityAutopsyDrawer({
+  target,
+  regionNameBySlug,
+  weekKey,
+  onClose,
+}: EntityAutopsyDrawerProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [overview, setOverview] = useState<EntityOverviewResponse | null>(null);
@@ -30,6 +37,7 @@ export function EntityAutopsyDrawer({ target, onClose }: EntityAutopsyDrawerProp
       id: target.entity.id,
       regionId: target.region.regionId,
     });
+    if (weekKey) params.set("w", weekKey);
 
     fetch(`/api/genrank/entity?${params.toString()}`, { signal: controller.signal })
       .then(async (res) => {
@@ -48,7 +56,7 @@ export function EntityAutopsyDrawer({ target, onClose }: EntityAutopsyDrawerProp
       });
 
     return () => controller.abort();
-  }, [target]);
+  }, [target, weekKey]);
 
   useEffect(() => {
     if (!target) return;
@@ -157,46 +165,61 @@ export function EntityAutopsyDrawer({ target, onClose }: EntityAutopsyDrawerProp
               )}
             </div>
 
-            {overview.questions?.[0]?.models && overview.questions[0].models.length > 0 && (
-              <div className="border border-[var(--line)] bg-white p-3.5">
-                <h3 className="text-xs font-bold">
-                  AI별 4주 언급률 — 이 가게의 빈틈 채널
-                </h3>
-                <p className="mt-0.5 text-[11px] text-[var(--muted)]">
-                  언급이 0회 또는 낮은 AI 채널이 신규 매장이 먼저 파고들기 유리한 지점입니다.
-                </p>
-                <ul className="mt-2.5 space-y-2 text-xs">
-                  {overview.questions[0].models.map((m) => {
-                    const pct = m.trials > 0 ? Math.round((m.mentions / m.trials) * 100) : 0;
-                    const isBlindSpot = m.mentions === 0;
-                    return (
-                      <li key={m.model_id}>
-                        <div className="flex items-center justify-between">
-                          <span className="font-medium">
-                            {shortModelName(m.model_id)}
-                            {isBlindSpot && (
-                              <span className="ml-1.5 bg-emerald-100 px-1 py-0.5 text-[10px] font-bold text-emerald-900">
-                                빈틈
-                              </span>
-                            )}
-                          </span>
-                          <span className="tabular-nums text-[11px] text-[var(--muted)]">
-                            {m.mentions}/{m.trials}회
-                            {m.mean_rank !== null ? ` · 평균 ${m.mean_rank.toFixed(1)}위` : ""}
-                          </span>
-                        </div>
-                        <div className="mt-1 h-1.5 w-full bg-stone-100">
-                          <div
-                            className={`h-full ${isBlindSpot ? "bg-emerald-500/20" : "bg-[var(--ink)]"}`}
-                            style={{ width: `${Math.max(isBlindSpot ? 100 : 4, pct)}%` }}
-                          />
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            )}
+            {(() => {
+              const matchedQ = overview.questions?.find((q) => q.slug === region.questionSlug);
+              const activeModelIds = new Set(region.models.map((m) => m.modelId));
+              const models = (matchedQ?.models ?? []).filter(
+                (m) => activeModelIds.size === 0 || activeModelIds.has(m.model_id) || m.trials >= 2
+              );
+              if (models.length === 0) return null;
+              return (
+                <div className="border border-[var(--line)] bg-white p-3.5">
+                  <h3 className="text-xs font-bold">
+                    AI별 4주 언급률 — 이 가게의 빈틈 채널
+                  </h3>
+                  <p className="mt-0.5 text-[11px] text-[var(--muted)]">
+                    언급이 0회 또는 낮은 AI 채널이 신규 매장이 먼저 파고들기 유리한 지점입니다.
+                  </p>
+                  <ul className="mt-2.5 space-y-2 text-xs">
+                    {models.map((m) => {
+                      const pct = m.trials > 0 ? Math.round((m.mentions / m.trials) * 100) : 0;
+                      const isBlindSpot = m.mentions === 0;
+                      const isRetired =
+                        activeModelIds.size > 0 && !activeModelIds.has(m.model_id);
+                      return (
+                        <li key={m.model_id}>
+                          <div className="flex items-center justify-between">
+                            <span className="font-medium">
+                              {shortModelName(m.model_id)}
+                              {isBlindSpot && !isRetired && (
+                                <span className="ml-1.5 bg-emerald-100 px-1 py-0.5 text-[10px] font-bold text-emerald-900">
+                                  빈틈
+                                </span>
+                              )}
+                              {isRetired && (
+                                <span className="ml-1.5 bg-stone-200 px-1 py-0.5 text-[10px] font-medium text-stone-700">
+                                  과거 패널
+                                </span>
+                              )}
+                            </span>
+                            <span className="tabular-nums text-[11px] text-[var(--muted)]">
+                              {m.mentions}/{m.trials}회
+                              {m.mean_rank !== null ? ` · 평균 ${m.mean_rank.toFixed(1)}위` : ""}
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1.5 w-full bg-stone-100">
+                            <div
+                              className={`h-full ${isBlindSpot && !isRetired ? "bg-emerald-500/25" : "bg-[var(--ink)]"}`}
+                              style={{ width: `${Math.max(isBlindSpot ? 100 : 4, pct)}%` }}
+                            />
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              );
+            })()}
 
             {overview.regions && overview.regions.length > 0 && (
               <div className="border border-[var(--line)] bg-white p-3.5">
@@ -207,7 +230,9 @@ export function EntityAutopsyDrawer({ target, onClose }: EntityAutopsyDrawerProp
                       key={`${r.region_id}-${r.category_key}`}
                       className="flex items-center justify-between py-1.5"
                     >
-                      <span className="text-stone-700">{r.region_slug}</span>
+                      <span className="text-stone-700">
+                        {regionNameBySlug?.[r.region_slug] ?? r.region_slug}
+                      </span>
                       <span className="tabular-nums font-semibold">
                         {r.rank}위 · 점수 {r.score.toFixed(1)}
                       </span>
@@ -227,6 +252,11 @@ export function EntityAutopsyDrawer({ target, onClose }: EntityAutopsyDrawerProp
                       className="border border-[var(--line)] bg-[var(--paper)] px-2 py-0.5 text-xs"
                     >
                       {cm.name}
+                      {typeof cm.answers === "number" && cm.answers > 0 && (
+                        <strong className="ml-1 tabular-nums text-[var(--muted)]">
+                          ({cm.answers})
+                        </strong>
+                      )}
                     </span>
                   ))}
                 </div>
@@ -237,14 +267,17 @@ export function EntityAutopsyDrawer({ target, onClose }: EntityAutopsyDrawerProp
               <div className="border border-[var(--line)] bg-white p-3.5">
                 <h3 className="text-xs font-bold">이 가게를 언급한 주요 출처</h3>
                 <ul className="mt-2 space-y-1 text-xs">
-                  {overview.sources.slice(0, 6).map((s, idx) => (
-                    <li key={`${s.domain}-${idx}`} className="flex justify-between">
-                      <span>{s.domain}</span>
-                      <span className="tabular-nums text-[var(--muted)]">
-                        {s.responses ?? s.count ?? 0}건
-                      </span>
-                    </li>
-                  ))}
+                  {overview.sources.slice(0, 6).map((s, idx) => {
+                    const cnt = s.answers ?? s.responses ?? s.count ?? 0;
+                    return (
+                      <li key={`${s.domain}-${idx}`} className="flex justify-between">
+                        <span>{s.domain}</span>
+                        <span className="tabular-nums text-[var(--muted)]">
+                          응답 {cnt}건
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
             )}

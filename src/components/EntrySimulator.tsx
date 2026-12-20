@@ -30,6 +30,9 @@ function buildInitialTargets(models: RegionAnalysis["models"]): Record<string, n
 
 export function EntrySimulator({ regionA, regionB }: EntrySimulatorProps) {
   const models = regionA.models.length > 0 ? regionA.models : regionB.models;
+  const serpCount = models.filter(
+    (m) => m.collection === "serp" || m.modelId.toLowerCase().startsWith("serpapi/")
+  ).length;
   const resetKey = `${regionA.leafKey}:${regionA.regionId}:${regionB.regionId}`;
 
   const [targets, setTargets] = useState<Record<string, number | null>>(() =>
@@ -110,7 +113,7 @@ export function EntrySimulator({ regionA, regionB }: EntrySimulatorProps) {
             onClick={() => applyPreset("serp")}
             className="min-h-[36px] border border-[var(--line-strong)] bg-white px-2.5 text-xs font-medium hover:bg-stone-100"
           >
-            검색(SERP) 3종 2위
+            검색(SERP) {serpCount}종 2위
           </button>
           <button
             type="button"
