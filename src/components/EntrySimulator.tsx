@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { simulateEntry } from "@/lib/analytics";
 import type { RegionAnalysis } from "@/lib/types";
 
@@ -18,34 +18,52 @@ const RANK_OPTIONS: Array<{ label: string; value: number | null }> = [
   { label: "1위", value: 1 },
 ];
 
-export function EntrySimulator({ regionA, regionB }: EntrySimulatorProps) {
-  // Align model panel from Region A (same Korean regional panel across both regions)
-  const models = regionA.models.length > 0 ? regionA.models : regionB.models;
-
-  const [targets, setTargets] = useState<Record<string, number | null>>(() => {
-    const initial: Record<string, number | null> = {};
-    models.forEach((m, idx) => {
-      // Realistic first-90-day starter scenario: top 3 on highest-weight Naver surface, 5th on #2
-      if (idx === 0) initial[m.modelId] = 3;
-      else if (idx === 1) initial[m.modelId] = 5;
-      else initial[m.modelId] = null;
-    });
-    return initial;
+function buildInitialTargets(models: RegionAnalysis["models"]): Record<string, number | null> {
+  const initial: Record<string, number | null> = {};
+  models.forEach((m, idx) => {
+    if (idx === 0) initial[m.modelId] = 3;
+    else if (idx === 1) initial[m.modelId] = 5;
+    else initial[m.modelId] = null;
   });
+  return initial;
+}
+
+export function EntrySimulator({ regionA, regionB }: EntrySimulatorProps) {
+  const models = regionA.models.length > 0 ? regionA.models : regionB.models;
+  const resetKey = `${regionA.leafKey}:${regionA.regionId}:${regionB.regionId}`;
+
+  const [targets, setTargets] = useState<Record<string, number | null>>(() =>
+    buildInitialTargets(models)
+  );
+
+  // Reset targets when user switches category or region pair
+  useEffect(() => {
+    setTargets(buildInitialTargets(models));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetKey]);
 
   const simA = useMemo(() => simulateEntry(regionA, targets), [regionA, targets]);
   const simB = useMemo(() => simulateEntry(regionB, targets), [regionB, targets]);
 
-  const applyPreset = (mode: "naver" | "global" | "balanced") => {
+  const applyPreset = (mode: "naver" | "chat_claude" | "serp" | "balanced") => {
     const next: Record<string, number | null> = {};
     models.forEach((m) => {
       const id = m.modelId.toLowerCase();
       const name = m.name.toLowerCase();
       const isNaver = id.includes("naver") || name.includes("네이버");
+      const isChatOrClaude =
+        id.includes("gpt") ||
+        id.includes("openai") ||
+        id.includes("claude") ||
+        id.includes("anthropic");
+      const isSerp = m.collection === "serp" || id.startsWith("serpapi/");
+
       if (mode === "naver") {
         next[m.modelId] = isNaver ? 2 : null;
-      } else if (mode === "global") {
-        next[m.modelId] = isNaver ? null : 2;
+      } else if (mode === "chat_claude") {
+        next[m.modelId] = isChatOrClaude ? 2 : null;
+      } else if (mode === "serp") {
+        next[m.modelId] = isSerp ? 2 : null;
       } else {
         next[m.modelId] = 3;
       }
@@ -58,47 +76,53 @@ export function EntrySimulator({ regionA, regionB }: EntrySimulatorProps) {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-semibold tracking-wider text-[var(--muted)] uppercase">
-            Entry Simulator · Methodology v{regionA.methodologyVersion}
+            Entry Simulator · 1-Week Panel v{regionA.methodologyVersion}
           </p>
           <h2 className="mt-1 text-xl font-bold tracking-tight">
             개업 90일 AI 추천 진입 시뮬레이터
           </h2>
           <p className="mt-1 text-sm text-[var(--muted)]">
-            내 가게가 각 AI에서 목표 순위를 달성했을 때, 두 후보 상권의 실제 기존 가게들과 비교해
-            몇 위로 진입하는지 GenRank 공식{" "}
+            각 AI에서 목표 순위를 달성했을 때 <strong>이번 주 1주 패널 점수 기준</strong>으로 두 후보
+            상권의 기존 가게 중 몇 위에 자리 잡는지{" "}
             <code className="rounded bg-stone-100 px-1.5 py-0.5 text-xs">
               S = [1 / (1 + log10(r))] × 가중치
             </code>
-            로 즉시 계산합니다.
+            로 계산합니다.
           </p>
         </div>
-        <div className="no-print flex flex-wrap gap-2">
+        <div className="no-print flex flex-wrap gap-1.5">
           <button
             type="button"
             onClick={() => applyPreset("naver")}
-            className="min-h-[38px] border border-[var(--line-strong)] bg-white px-3 text-xs font-medium hover:bg-stone-100"
+            className="min-h-[36px] border border-[var(--line-strong)] bg-white px-2.5 text-xs font-medium hover:bg-stone-100"
           >
-            네이버 집중 공략
+            네이버만 2위
           </button>
           <button
             type="button"
-            onClick={() => applyPreset("global")}
-            className="min-h-[38px] border border-[var(--line-strong)] bg-white px-3 text-xs font-medium hover:bg-stone-100"
+            onClick={() => applyPreset("chat_claude")}
+            className="min-h-[36px] border border-[var(--line-strong)] bg-white px-2.5 text-xs font-medium hover:bg-stone-100"
           >
-            ChatGPT·Claude 공략
+            ChatGPT·Claude만 2위
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPreset("serp")}
+            className="min-h-[36px] border border-[var(--line-strong)] bg-white px-2.5 text-xs font-medium hover:bg-stone-100"
+          >
+            검색(SERP) 3종 2위
           </button>
           <button
             type="button"
             onClick={() => applyPreset("balanced")}
-            className="min-h-[38px] border border-[var(--line-strong)] bg-white px-3 text-xs font-medium hover:bg-stone-100"
+            className="min-h-[36px] border border-[var(--line-strong)] bg-white px-2.5 text-xs font-medium hover:bg-stone-100"
           >
             전 AI 3위 균형
           </button>
         </div>
       </div>
 
-      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Controls */}
+      <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="border border-[var(--line)] bg-white p-4 lg:col-span-7">
           <div className="mb-3 flex items-center justify-between border-b border-[var(--line)] pb-2 text-xs font-semibold text-[var(--muted)]">
             <span>AI 서비스 (지역 패널 가중치)</span>
@@ -116,9 +140,7 @@ export function EntrySimulator({ regionA, regionB }: EntrySimulatorProps) {
                     <div className="text-sm font-semibold">{m.name}</div>
                     <div className="tabular-nums text-xs text-[var(--muted)]">
                       지역 가중치 {m.weightPct}% ·{" "}
-                      {m.collection === "serp" || m.modelId.toLowerCase().startsWith("serpapi/")
-                        ? "검색 화면(SERP)"
-                        : "AI 앱(API)"}
+                      {m.collection === "serp" ? "검색 화면(SERP)" : "AI 앱(API)"}
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-1">
@@ -151,7 +173,6 @@ export function EntrySimulator({ regionA, regionB }: EntrySimulatorProps) {
           </div>
         </div>
 
-        {/* Side-by-side Simulation Results */}
         <div className="flex flex-col gap-4 lg:col-span-5">
           {[
             {
@@ -179,9 +200,11 @@ export function EntrySimulator({ regionA, regionB }: EntrySimulatorProps) {
                   <h3 className="text-base font-bold">{region.regionNameKo}</h3>
                 </div>
                 <div className="text-right">
-                  <div className="text-xs text-[var(--muted)]">예상 진입 순위</div>
+                  <div className="text-xs text-[var(--muted)]">예상 1주 순위</div>
                   <div className="tabular-nums text-2xl font-extrabold">
-                    {sim.simulatedScore > 0 ? `${sim.predictedRank}위` : "순위권 외"}
+                    {sim.simulatedScore > 0
+                      ? `${sim.isTiedRank ? "공동 " : ""}${sim.predictedRank}위`
+                      : "순위권 외"}
                     <span className="ml-1 text-xs font-normal text-[var(--muted)]">
                       / {sim.totalRanked}곳
                     </span>
@@ -199,25 +222,35 @@ export function EntrySimulator({ regionA, regionB }: EntrySimulatorProps) {
                 <div>
                   <div className="text-[11px] text-[var(--muted)]">1위까지 격차</div>
                   <div className="tabular-nums text-sm font-bold">
-                    {sim.gapToTop1 === 0 ? "1위 달성" : `-${sim.gapToTop1.toFixed(1)}점`}
+                    {sim.isAtLeastTop1
+                      ? sim.isTiedRank
+                        ? "공동 1위"
+                        : "1위 달성"
+                      : `-${sim.gapToTop1.toFixed(1)}점`}
                   </div>
                 </div>
                 <div>
                   <div className="text-[11px] text-[var(--muted)]">TOP 3 격차</div>
                   <div className="tabular-nums text-sm font-bold">
-                    {sim.gapToTop3 === 0 ? "TOP 3 진입" : `-${sim.gapToTop3.toFixed(1)}점`}
+                    {sim.isAtLeastTop3
+                      ? "TOP 3 진입"
+                      : `-${sim.gapToTop3.toFixed(1)}점`}
                   </div>
                 </div>
               </div>
 
+              {sim.tiedEntities.length > 0 && (
+                <p className="mt-2.5 text-xs text-stone-700">
+                  동점 가게: <span className="font-medium">{sim.tiedEntities.join(", ")}</span>
+                </p>
+              )}
+
               {sim.beatsEntities.length > 0 && (
-                <p className="mt-3 text-xs text-[var(--muted)]">
+                <p className="mt-2 text-xs text-[var(--muted)]">
                   추월 예상 기존 가게:{" "}
                   <span className="font-medium text-[var(--ink)]">
                     {sim.beatsEntities.slice(0, 3).join(", ")}
-                    {sim.beatsEntities.length > 3
-                      ? ` 외 ${sim.beatsEntities.length - 3}곳`
-                      : ""}
+                    {sim.beatsEntities.length > 3 ? ` 외 ${sim.beatsEntities.length - 3}곳` : ""}
                   </span>
                 </p>
               )}

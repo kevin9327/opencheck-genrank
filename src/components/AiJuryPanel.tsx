@@ -10,27 +10,25 @@ interface AiJuryPanelProps {
 
 export function AiJuryPanel({ regionA, regionB }: AiJuryPanelProps) {
   const models = regionA.models.length > 0 ? regionA.models : regionB.models;
-  const [selectedModelId, setSelectedModelId] = useState<string>(
-    models[0]?.modelId ?? ""
-  );
+  const [selectedModelId, setSelectedModelId] = useState<string>(models[0]?.modelId ?? "");
   const [expanded, setExpanded] = useState(false);
 
-  const activeId =
-    models.some((m) => m.modelId === selectedModelId)
-      ? selectedModelId
-      : models[0]?.modelId ?? "";
+  const activeId = models.some((m) => m.modelId === selectedModelId)
+    ? selectedModelId
+    : models[0]?.modelId ?? "";
 
   const modelA = regionA.models.find((m) => m.modelId === activeId);
   const modelB = regionB.models.find((m) => m.modelId === activeId);
+  const maxActive = Math.max(regionA.activeModelCount, regionB.activeModelCount);
 
   return (
     <section className="print-break-avoid border-t border-[var(--line)] pt-8">
       <div>
         <p className="text-xs font-semibold tracking-wider text-[var(--muted)] uppercase">
-          6-AI Jury Evidence · Verbatim Answers
+          AI Jury Evidence · Verbatim Answers
         </p>
         <h2 className="mt-1 text-xl font-bold tracking-tight">
-          6개 AI 배심원 실제 답변 원문 대조
+          활성 {maxActive}개 AI 배심원 실제 답변 원문 대조
         </h2>
         <p className="mt-1 text-sm text-[var(--muted)]">
           각 AI가 두 후보 상권의 어떤 가게를 어떤 이유로 1~3위에 올렸는지 실제 응답 원문과 인용
@@ -38,7 +36,6 @@ export function AiJuryPanel({ regionA, regionB }: AiJuryPanelProps) {
         </p>
       </div>
 
-      {/* Model selector tabs */}
       <div
         role="tablist"
         aria-label="AI 서비스 선택"
@@ -75,7 +72,6 @@ export function AiJuryPanel({ regionA, regionB }: AiJuryPanelProps) {
         })}
       </div>
 
-      {/* Side-by-side raw evidence */}
       <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
         {[
           {
@@ -116,9 +112,7 @@ export function AiJuryPanel({ regionA, regionB }: AiJuryPanelProps) {
               <>
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {model.topEntities.length === 0 ? (
-                    <span className="text-xs text-[var(--muted)]">
-                      추출된 추천 가게 없음
-                    </span>
+                    <span className="text-xs text-[var(--muted)]">추출된 추천 가게 없음</span>
                   ) : (
                     model.topEntities.slice(0, 5).map((e) => (
                       <span

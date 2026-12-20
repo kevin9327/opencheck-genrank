@@ -1,9 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AiJuryPanel } from "./AiJuryPanel";
+import { CitationMatrix } from "./CitationMatrix";
+import { EntityAutopsyDrawer } from "./EntityAutopsyDrawer";
 import { EntrySimulator } from "./EntrySimulator";
-import type { ComparisonVerdict, QuotaTelemetry, RegionAnalysis } from "@/lib/types";
+import { HistoryBumpChart } from "./HistoryBumpChart";
+import { IncumbentTable } from "./IncumbentTable";
+import { MetricCompareBar } from "./MetricCompareBar";
+import type {
+  CitationMatrixRow,
+  ComparisonVerdict,
+  EntityScoreRow,
+  MethodologyInfo,
+  QuotaTelemetry,
+  RegionAnalysis,
+} from "@/lib/types";
 
 interface CatalogCategory {
   key: string;
@@ -19,6 +31,7 @@ interface CatalogRegion {
   nameKo: string;
   nameEn: string;
   level: string;
+  parentId: string | null;
   leafCount: number;
 }
 
@@ -32,6 +45,9 @@ interface PresetPair {
 interface CatalogData {
   latestCompletedWeek: string | null;
   runStatus: string | null;
+  questionsCompleted: number | null;
+  questionsTotal: number | null;
+  methodology: MethodologyInfo | null;
   totalRegions: number;
   totalCategories: number;
   categories: CatalogCategory[];
@@ -42,6 +58,8 @@ interface CatalogData {
 
 interface CompareApiResponse {
   verdict: ComparisonVerdict;
+  citationMatrix: CitationMatrixRow[];
+  citationMatrixWeek: string | null;
   nationalBenchmarkDomains: Array<{
     domain: string;
     type: string;
@@ -57,172 +75,55 @@ function buildMarkdownReport(verdict: ComparisonVerdict): string {
     `# 여기에 열어도 될까? — AI 상권 진입장벽 판정서`,
     `- **업종**: ${regionA.leafNameKo}`,
     `- **비교 상권**: ${regionA.regionNameKo} vs ${regionB.regionNameKo}`,
-    `- **측정 주**: ${regionA.weekStart} (4주 집계 ${regionA.windowFrom} ~ ${regionA.windowTo}, 방법론 v${regionA.methodologyVersion})`,
+    `- **측정 주**: A ${regionA.weekStart} / B ${regionB.weekStart} (방법론 A v${regionA.methodologyVersion} / B v${regionB.methodologyVersion})`,
     `- **출처**: GenRank.com`,
     ``,
-    `## 최종 판정`,
+    `## 최종 상대 판정`,
     `**${verdict.headline}**`,
     ...verdict.reasons.map((r) => `- ${r}`),
     ``,
     `## 핵심 진입장벽 지표`,
     `| 지표 | ${regionA.regionNameKo} | ${regionB.regionNameKo} |`,
     `|---|---|---|`,
-    `| 종합 진입 유리도 (높을수록 유리) | ${regionA.entryOpportunityScore}점 (${regionA.entryGrade}) | ${regionB.entryOpportunityScore}점 (${regionB.entryGrade}) |`,
-    `| AI 상권 독점도 HHI (낮을수록 유리) | ${regionA.hhiIndex} (TOP3 ${regionA.top3SharePct}%) | ${regionB.hhiIndex} (TOP3 ${regionB.top3SharePct}%) |`,
-    `| 6개 AI 의견 분열도 (높을수록 틈새 큼) | ${regionA.disagreementIndex} (1위 ${regionA.distinctLeadersCount}곳) | ${regionB.disagreementIndex} (1위 ${regionB.distinctLeadersCount}곳) |`,
-    `| 창업자 공략 가능 출처 비중 | ${regionA.citationOpennessPct}% | ${regionB.citationOpennessPct}% |`,
+    `| AI 추천 틈새 지수 (상대 참고) | ${regionA.entryGapScore}점 (${regionA.entryGrade}) | ${regionB.entryGapScore}점 (${regionB.entryGrade}) |`,
+    `| 기존 강자 고착도 (낮을수록 유리) | ${regionA.entrenchmentScore}점 | ${regionB.entrenchmentScore}점 |`,
+    `| 4주 상위 3곳 점유율 (CR3) | ${regionA.top3SharePct}% | ${regionB.top3SharePct}% |`,
+    `| 표준 HHI (0~10,000) / 실질 경쟁사 | ${regionA.hhiClassic} / ${regionA.effectiveCompetitors}곳 | ${regionB.hhiClassic} / ${regionB.effectiveCompetitors}곳 |`,
+    `| AI 의견 분열도 (높을수록 틈새) | ${regionA.disagreementIndex}점 (1위 ${regionA.distinctLeadersCount}곳) | ${regionB.disagreementIndex}점 (1위 ${regionB.distinctLeadersCount}곳) |`,
     ``,
-    `## 개업 첫 30일 마케팅 채널 우선순위`,
+    `## 개업 첫 30일 채널 우선순위`,
     `### ${regionA.regionNameKo}`,
     ...regionA.marketingPriorities.map((p) => `- ${p}`),
     `### ${regionB.regionNameKo}`,
     ...regionB.marketingPriorities.map((p) => `- ${p}`),
     ``,
-    `> 출처: GenRank.com (${regionA.weekStart} 에디션)`,
+    `> 출처: GenRank.com · 임대료·권리금·유동인구·실제 매출은 별도 현장 실사가 필요합니다.`,
   ];
   return lines.join("\n");
 }
 
-function MetricCompareBar({
-  label,
-  hint,
-  valueA,
-  valueB,
-  nameA,
-  nameB,
-  unit = "점",
-  lowerIsBetter = false,
-}: {
-  label: string;
-  hint: string;
-  valueA: number;
-  valueB: number;
-  nameA: string;
-  nameB: string;
-  unit?: string;
-  lowerIsBetter?: boolean;
-}) {
-  const aWins = lowerIsBetter ? valueA < valueB : valueA > valueB;
-  const bWins = lowerIsBetter ? valueB < valueA : valueB > valueA;
-
-  return (
-    <div className="border border-[var(--line)] bg-white p-4">
-      <div className="flex items-baseline justify-between gap-2">
-        <h3 className="text-sm font-bold">{label}</h3>
-        <span className="text-[11px] text-[var(--muted)]">
-          {lowerIsBetter ? "낮을수록 신규 진입 유리" : "높을수록 신규 진입 유리"}
-        </span>
-      </div>
-      <p className="mt-1 text-xs text-[var(--muted)]">{hint}</p>
-
-      <div className="mt-4 space-y-3">
-        <div>
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-[var(--region-a)]">
-              A · {nameA} {aWins ? "✓ 우위" : ""}
-            </span>
-            <span className="tabular-nums font-bold">
-              {valueA}
-              {unit}
-            </span>
-          </div>
-          <div className="mt-1 h-2 w-full bg-stone-100">
-            <div
-              className="h-full bg-[var(--region-a)] transition-all"
-              style={{ width: `${Math.max(2, Math.min(100, valueA))}%` }}
-            />
-          </div>
-        </div>
-
-        <div>
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-[var(--region-b)]">
-              B · {nameB} {bWins ? "✓ 우위" : ""}
-            </span>
-            <span className="tabular-nums font-bold">
-              {valueB}
-              {unit}
-            </span>
-          </div>
-          <div className="mt-1 h-2 w-full bg-stone-100">
-            <div
-              className="h-full bg-[var(--region-b)] transition-all"
-              style={{ width: `${Math.max(2, Math.min(100, valueB))}%` }}
-            />
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function IncumbentTable({
-  tag,
-  region,
-  accentColor,
-}: {
-  tag: string;
-  region: RegionAnalysis;
-  accentColor: string;
-}) {
-  return (
-    <div className="border border-[var(--line)] bg-white p-4">
-      <div className="flex items-baseline justify-between border-b border-[var(--line)] pb-2.5">
-        <div>
-          <span className="text-xs font-bold" style={{ color: accentColor }}>
-            {tag}
-          </span>
-          <h3 className="text-base font-bold">
-            {region.regionNameKo} 기존 추천 강자 TOP 6
-          </h3>
-        </div>
-        <span className="tabular-nums text-xs text-[var(--muted)]">
-          총 {region.totalEntities4w}곳 포착
-        </span>
-      </div>
-
-      {region.incumbents.length === 0 ? (
-        <p className="py-6 text-center text-sm text-[var(--muted)]">
-          이번 측정 주에 포착된 기존 추천 가게가 없습니다.
-        </p>
-      ) : (
-        <div className="mt-2 overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-[var(--line)] text-[11px] text-[var(--muted)]">
-                <th className="py-2 pr-2 font-semibold">순위</th>
-                <th className="py-2 pr-2 font-semibold">가게·브랜드</th>
-                <th className="py-2 px-2 text-right font-semibold">이번 주 점수</th>
-                <th className="py-2 px-2 text-right font-semibold">4주 언급률</th>
-                <th className="py-2 pl-2 text-right font-semibold">평균 순위</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--line)]">
-              {region.incumbents.slice(0, 6).map((row) => (
-                <tr key={row.id}>
-                  <td className="tabular-nums py-2.5 pr-2 font-bold">{row.rank}</td>
-                  <td className="py-2.5 pr-2 font-medium text-[var(--ink)]">
-                    {row.name}
-                  </td>
-                  <td className="tabular-nums py-2.5 px-2 text-right font-semibold">
-                    {row.currentWeekScore.toFixed(1)}
-                  </td>
-                  <td className="tabular-nums py-2.5 px-2 text-right">
-                    {row.trials4w > 0
-                      ? `${Math.round(row.inclusionRate4w * 100)}% (${row.mentions4w}/${row.trials4w})`
-                      : "-"}
-                  </td>
-                  <td className="tabular-nums py-2.5 pl-2 text-right text-[var(--muted)]">
-                    {row.meanRank4w !== null ? `${row.meanRank4w.toFixed(1)}위` : "-"}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
-  );
+async function copyTextSafely(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to legacy textarea copy
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export function OpenCheckApp() {
@@ -246,48 +147,71 @@ export function OpenCheckApp() {
     code?: string;
     retryAfterSec?: number | null;
   } | null>(null);
+  const [cooldownSec, setCooldownSec] = useState(0);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
+  const [autopsyTarget, setAutopsyTarget] = useState<{
+    entity: EntityScoreRow;
+    region: RegionAnalysis;
+  } | null>(null);
 
-  const runCompare = useCallback(
-    async (leaf: string, a: string, b: string, pushUrl = true) => {
-      if (!leaf || !a || !b) return;
-      setCompareLoading(true);
-      setCompareError(null);
+  const abortRef = useRef<AbortController | null>(null);
 
-      if (pushUrl && typeof window !== "undefined") {
-        const url = new URL(window.location.href);
-        url.searchParams.set("leaf", leaf);
-        url.searchParams.set("a", a);
-        url.searchParams.set("b", b);
-        window.history.replaceState({}, "", url.toString());
-      }
+  useEffect(() => {
+    if (cooldownSec <= 0) return;
+    const t = window.setInterval(() => {
+      setCooldownSec((s) => (s <= 1 ? 0 : s - 1));
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [cooldownSec]);
 
-      try {
-        const params = new URLSearchParams({ leaf, a, b });
-        const res = await fetch(`/api/genrank/compare?${params.toString()}`);
-        const json = await res.json();
-        if (!res.ok) {
-          setCompareData(null);
-          setCompareError({
-            message: json.error ?? "상권 비교 데이터를 가져오지 못했습니다.",
-            code: json.code,
-            retryAfterSec: json.retryAfterSec,
-          });
-          return;
-        }
-        setCompareData(json as CompareApiResponse);
-      } catch {
+  const runCompare = useCallback(async (leaf: string, a: string, b: string, pushUrl = true) => {
+    if (!leaf || !a || !b || a === b) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    setCompareLoading(true);
+    setCompareError(null);
+    setAutopsyTarget(null);
+
+    if (pushUrl && typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("leaf", leaf);
+      url.searchParams.set("a", a);
+      url.searchParams.set("b", b);
+      window.history.replaceState({}, "", url.toString());
+    }
+
+    try {
+      const params = new URLSearchParams({ leaf, a, b });
+      const res = await fetch(`/api/genrank/compare?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      const json = await res.json();
+      if (controller.signal.aborted) return;
+      if (!res.ok) {
         setCompareData(null);
+        const retry = typeof json.retryAfterSec === "number" ? json.retryAfterSec : null;
+        if (retry && retry > 0) setCooldownSec(retry);
         setCompareError({
-          message: "네트워크 연결이 불안정합니다. 잠시 후 다시 시도해 주세요.",
-          code: "NETWORK_ERROR",
+          message: json.error ?? "상권 비교 데이터를 가져오지 못했습니다.",
+          code: json.code,
+          retryAfterSec: retry,
         });
-      } finally {
-        setCompareLoading(false);
+        return;
       }
-    },
-    []
-  );
+      setCompareData(json as CompareApiResponse);
+    } catch (err) {
+      if ((err as Error).name === "AbortError") return;
+      setCompareData(null);
+      setCompareError({
+        message: "네트워크 연결이 불안정합니다. 잠시 후 다시 시도해 주세요.",
+        code: "NETWORK_ERROR",
+      });
+    } finally {
+      if (!controller.signal.aborted) setCompareLoading(false);
+    }
+  }, []);
 
   const loadCatalog = useCallback(async () => {
     setCatalogLoading(true);
@@ -296,17 +220,19 @@ export function OpenCheckApp() {
       const res = await fetch("/api/genrank/catalog");
       const json = await res.json();
       if (!res.ok) {
+        const retry = typeof json.retryAfterSec === "number" ? json.retryAfterSec : null;
+        if (retry && retry > 0) setCooldownSec(retry);
         setCatalogError({
           message: json.error ?? "상권 목록을 불러오지 못했습니다.",
           code: json.code,
-          retryAfterSec: json.retryAfterSec,
+          retryAfterSec: retry,
         });
         return;
       }
       const data = json as CatalogData;
       setCatalog(data);
 
-      // Hydrate from URL params if valid, else auto-run first preset so first screen is immediately informative
+      // Validate URL params against real catalog before firing upstream compare
       const params =
         typeof window !== "undefined"
           ? new URLSearchParams(window.location.search)
@@ -314,8 +240,16 @@ export function OpenCheckApp() {
       const qLeaf = params.get("leaf");
       const qA = params.get("a");
       const qB = params.get("b");
+      const validCat = qLeaf ? data.categories.find((c) => c.key === qLeaf) : undefined;
+      const validPair =
+        validCat &&
+        qA &&
+        qB &&
+        qA !== qB &&
+        validCat.regionIds.includes(qA) &&
+        validCat.regionIds.includes(qB);
 
-      if (qLeaf && qA && qB) {
+      if (validPair && qLeaf && qA && qB) {
         setLeafKey(qLeaf);
         setRegionAId(qA);
         setRegionBId(qB);
@@ -339,6 +273,7 @@ export function OpenCheckApp() {
 
   useEffect(() => {
     void loadCatalog();
+    return () => abortRef.current?.abort();
   }, [loadCatalog]);
 
   const filteredCategories = useMemo(() => {
@@ -353,6 +288,45 @@ export function OpenCheckApp() {
     );
   }, [catalog, categoryQuery]);
 
+  const resolveRegionsForLeaf = useCallback(
+    (nextLeaf: string, currentA: string, currentB: string) => {
+      if (!catalog) return { a: currentA, b: currentB };
+      const cat = catalog.categories.find((c) => c.key === nextLeaf);
+      if (!cat) return { a: currentA, b: currentB };
+      const allowed = new Set(cat.regionIds);
+      const list = catalog.regions.filter((r) => allowed.has(r.id));
+      const nextA = allowed.has(currentA) ? currentA : list[0]?.id ?? "";
+      const nextB =
+        allowed.has(currentB) && currentB !== nextA
+          ? currentB
+          : list.find((r) => r.id !== nextA)?.id ?? "";
+      return { a: nextA, b: nextB };
+    },
+    [catalog]
+  );
+
+  // Sync leafKey cleanly when search filter narrows out current selection
+  const handleCategorySearch = (q: string) => {
+    setCategoryQuery(q);
+    if (!catalog) return;
+    const trimmed = q.trim().toLowerCase();
+    const matches = trimmed
+      ? catalog.categories.filter(
+          (c) =>
+            c.nameKo.toLowerCase().includes(trimmed) ||
+            c.nameEn.toLowerCase().includes(trimmed) ||
+            c.key.toLowerCase().includes(trimmed)
+        )
+      : catalog.categories;
+    if (matches.length > 0 && !matches.some((m) => m.key === leafKey)) {
+      const nextLeaf = matches[0].key;
+      const pair = resolveRegionsForLeaf(nextLeaf, regionAId, regionBId);
+      setLeafKey(nextLeaf);
+      setRegionAId(pair.a);
+      setRegionBId(pair.b);
+    }
+  };
+
   const selectedCategory = useMemo(
     () => catalog?.categories.find((c) => c.key === leafKey) ?? null,
     [catalog, leafKey]
@@ -365,38 +339,44 @@ export function OpenCheckApp() {
   }, [catalog, selectedCategory]);
 
   const handleCategoryChange = (nextLeaf: string) => {
+    const pair = resolveRegionsForLeaf(nextLeaf, regionAId, regionBId);
     setLeafKey(nextLeaf);
-    if (!catalog) return;
-    const cat = catalog.categories.find((c) => c.key === nextLeaf);
-    if (!cat) return;
-    const allowed = new Set(cat.regionIds);
-    const list = catalog.regions.filter((r) => allowed.has(r.id));
-    const nextA = allowed.has(regionAId) ? regionAId : list[0]?.id ?? "";
-    const nextB =
-      allowed.has(regionBId) && regionBId !== nextA
-        ? regionBId
-        : list.find((r) => r.id !== nextA)?.id ?? "";
+    setRegionAId(pair.a);
+    setRegionBId(pair.b);
+  };
+
+  const handleSwap = () => {
+    if (!regionAId || !regionBId || regionAId === regionBId) return;
+    const nextA = regionBId;
+    const nextB = regionAId;
     setRegionAId(nextA);
     setRegionBId(nextB);
+    void runCompare(leafKey, nextA, nextB);
   };
 
   const handleCopyMarkdown = async () => {
     if (!compareData) return;
-    const md = buildMarkdownReport(compareData.verdict);
-    await navigator.clipboard.writeText(md);
-    setCopyStatus("판정서 마크다운이 복사되었습니다.");
-    setTimeout(() => setCopyStatus(null), 2500);
+    const ok = await copyTextSafely(buildMarkdownReport(compareData.verdict));
+    setCopyStatus(
+      ok ? "판정서 마크다운이 복사되었습니다." : "복사 권한이 없습니다. 인쇄/PDF를 이용해 주세요."
+    );
+    window.setTimeout(() => setCopyStatus(null), 2600);
   };
 
   const handleCopyLink = async () => {
     if (typeof window === "undefined") return;
-    await navigator.clipboard.writeText(window.location.href);
-    setCopyStatus("비교 공유 링크가 복사되었습니다.");
-    setTimeout(() => setCopyStatus(null), 2500);
+    const ok = await copyTextSafely(window.location.href);
+    setCopyStatus(ok ? "비교 공유 링크가 복사되었습니다." : "주소창에서 링크를 직접 복사해 주세요.");
+    window.setTimeout(() => setCopyStatus(null), 2600);
   };
 
   const verdict = compareData?.verdict ?? null;
   const telemetry = compareData?.telemetry ?? catalog?.telemetry ?? null;
+  const isDirtySelection =
+    verdict !== null &&
+    (verdict.regionA.leafKey !== leafKey ||
+      verdict.regionA.regionId !== regionAId ||
+      verdict.regionB.regionId !== regionBId);
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8">
@@ -411,9 +391,9 @@ export function OpenCheckApp() {
               여기에 열어도 될까?
             </h1>
             <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-[var(--muted)]">
-              권리금 계약 전 후보 동네 두 곳을 올려, 기존 가게들이 6개 AI 추천을 얼마나 독점하고
-              있는지(HHI)·AI 의견이 어디서 갈리는지·어떤 출처 채널을 뚫어야 하는지 3분 만에
-              판정합니다.
+              권리금 계약 전 후보 동네 두 곳을 비교해 기존 강자의{" "}
+              <strong>4주 고착도(CR3·HHI·연속 1위 주수)</strong>, AI 의견 분열 틈새,{" "}
+              <strong>업종별 맞춤 출처 공략</strong>을 한 장의 판정서로 확인합니다.
             </p>
           </div>
 
@@ -422,10 +402,19 @@ export function OpenCheckApp() {
               출처: GenRank.com
             </span>
             <span className="tabular-nums text-[var(--muted)]">
-              측정 주:{" "}
-              {verdict?.regionA.weekStart ?? catalog?.latestCompletedWeek ?? "확인 중"}
-              {verdict ? ` · 방법론 v${verdict.regionA.methodologyVersion}` : ""}
+              측정 주: {verdict?.regionA.weekStart ?? catalog?.latestCompletedWeek ?? "확인 중"}
+              {verdict
+                ? ` · v${verdict.regionA.methodologyVersion}`
+                : catalog?.methodology?.currentVersion
+                  ? ` · v${catalog.methodology.currentVersion}`
+                  : ""}
             </span>
+            {catalog?.methodology?.nextVersion && (
+              <span className="tabular-nums text-[11px] text-amber-800">
+                v{catalog.methodology.nextVersion} 적용 예정 (
+                {catalog.methodology.nextEffectiveFrom})
+              </span>
+            )}
           </div>
         </div>
       </header>
@@ -448,17 +437,13 @@ export function OpenCheckApp() {
               상권 데이터를 불러올 수 없습니다 ({catalogError.code ?? "ERROR"})
             </p>
             <p className="mt-1 text-amber-900">{catalogError.message}</p>
-            {catalogError.retryAfterSec ? (
-              <p className="mt-1 text-xs text-amber-800">
-                권장 재시도 대기 시간: 약 {catalogError.retryAfterSec}초
-              </p>
-            ) : null}
             <button
               type="button"
+              disabled={cooldownSec > 0}
               onClick={() => void loadCatalog()}
-              className="mt-3 min-h-[40px] border border-amber-900 bg-white px-4 text-xs font-semibold text-amber-950 hover:bg-amber-100"
+              className="mt-3 min-h-[40px] border border-amber-900 bg-white px-4 text-xs font-semibold text-amber-950 hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              다시 불러오기
+              {cooldownSec > 0 ? `${cooldownSec}초 후 다시 불러오기` : "다시 불러오기"}
             </button>
           </div>
         ) : (
@@ -466,24 +451,27 @@ export function OpenCheckApp() {
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div className="text-xs font-semibold text-[var(--muted)]">
                 전국 {catalog?.totalRegions ?? 0}개 실측 지역 · {catalog?.totalCategories ?? 0}개
-                업종 데이터 연동 중
+                업종
+                {catalog?.questionsCompleted && catalog?.questionsTotal
+                  ? ` (이번 주 수집 ${catalog.questionsCompleted}/${catalog.questionsTotal})`
+                  : ""}
               </div>
               {catalog && catalog.presets.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] font-semibold text-[var(--muted)]">
-                    바로 비교:
-                  </span>
+                  <span className="text-[11px] font-semibold text-[var(--muted)]">바로 비교:</span>
                   {catalog.presets.map((p) => (
                     <button
                       key={`${p.leafKey}-${p.regionAId}-${p.regionBId}`}
                       type="button"
+                      disabled={cooldownSec > 0}
                       onClick={() => {
+                        setCategoryQuery("");
                         setLeafKey(p.leafKey);
                         setRegionAId(p.regionAId);
                         setRegionBId(p.regionBId);
                         void runCompare(p.leafKey, p.regionAId, p.regionBId);
                       }}
-                      className="min-h-[34px] border border-[var(--line-strong)] bg-[var(--paper)] px-2.5 text-xs font-medium hover:border-[var(--ink)] hover:bg-stone-100"
+                      className="min-h-[34px] border border-[var(--line-strong)] bg-[var(--paper)] px-2.5 text-xs font-medium hover:border-[var(--ink)] hover:bg-stone-100 disabled:opacity-50"
                     >
                       {p.label}
                     </button>
@@ -497,42 +485,52 @@ export function OpenCheckApp() {
                 e.preventDefault();
                 void runCompare(leafKey, regionAId, regionBId);
               }}
-              className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-12"
+              className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-12 md:items-end"
             >
               <div className="md:col-span-4">
-                <label className="block text-xs font-semibold text-[var(--muted)]">
-                  1. 창업 업종 ({filteredCategories.length}개)
-                </label>
-                <input
-                  type="text"
-                  value={categoryQuery}
-                  onChange={(e) => setCategoryQuery(e.target.value)}
-                  placeholder="업종 검색 (예: 카페, 치과, 필라테스)"
-                  className="mt-1 min-h-[38px] w-full border border-[var(--line)] bg-[var(--paper)] px-2.5 text-xs focus:border-[var(--ink)] focus:outline-none"
-                />
-                <select
-                  aria-label="창업 업종 선택"
-                  value={leafKey}
-                  onChange={(e) => handleCategoryChange(e.target.value)}
-                  className="mt-1.5 min-h-[42px] w-full border border-[var(--line-strong)] bg-white px-2.5 text-sm font-medium focus:border-[var(--ink)] focus:outline-none"
+                <label
+                  htmlFor="category-search"
+                  className="block text-xs font-semibold text-[var(--muted)]"
                 >
-                  {filteredCategories.map((c) => (
-                    <option key={c.key} value={c.key}>
-                      {c.nameKo} ({c.regionCount}개 지역)
-                    </option>
-                  ))}
-                </select>
+                  1. 창업 업종 검색·선택 ({filteredCategories.length}개)
+                </label>
+                <div className="mt-1 flex flex-col gap-1.5 sm:flex-row">
+                  <input
+                    id="category-search"
+                    type="text"
+                    value={categoryQuery}
+                    onChange={(e) => handleCategorySearch(e.target.value)}
+                    placeholder="업종 검색 (카페, 치과)"
+                    className="min-h-[42px] w-full border border-[var(--line)] bg-[var(--paper)] px-2.5 text-xs focus:border-[var(--ink)] focus:outline-none sm:w-36"
+                  />
+                  <select
+                    id="category-select"
+                    aria-label="창업 업종 선택"
+                    value={leafKey}
+                    onChange={(e) => handleCategoryChange(e.target.value)}
+                    className="min-h-[42px] w-full border border-[var(--line-strong)] bg-white px-2.5 text-sm font-medium focus:border-[var(--ink)] focus:outline-none"
+                  >
+                    {filteredCategories.map((c) => (
+                      <option key={c.key} value={c.key}>
+                        {c.nameKo} ({c.regionCount})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="md:col-span-3">
-                <label className="block text-xs font-bold text-[var(--region-a)]">
+                <label
+                  htmlFor="region-a"
+                  className="block text-xs font-bold text-[var(--region-a)]"
+                >
                   2. 후보 상권 A
                 </label>
                 <select
-                  aria-label="후보 상권 A 선택"
+                  id="region-a"
                   value={regionAId}
                   onChange={(e) => setRegionAId(e.target.value)}
-                  className="mt-1 min-h-[42px] w-full border border-[var(--region-a)] bg-white px-2.5 text-sm font-medium focus:outline-none md:mt-[46px]"
+                  className="mt-1 min-h-[42px] w-full border border-[var(--region-a)] bg-white px-2.5 text-sm font-medium focus:outline-none"
                 >
                   {availableRegions.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -542,30 +540,31 @@ export function OpenCheckApp() {
                 </select>
               </div>
 
-              <div className="flex items-end justify-center md:col-span-1">
+              <div className="md:col-span-1">
                 <button
                   type="button"
                   title="상권 A와 B 바꾸기"
-                  onClick={() => {
-                    const prevA = regionAId;
-                    setRegionAId(regionBId);
-                    setRegionBId(prevA);
-                  }}
-                  className="min-h-[42px] w-full border border-[var(--line-strong)] bg-[var(--paper)] text-sm font-bold hover:bg-stone-100"
+                  aria-label="후보 상권 A와 B 서로 바꾸기"
+                  disabled={compareLoading || cooldownSec > 0}
+                  onClick={handleSwap}
+                  className="min-h-[42px] w-full border border-[var(--line-strong)] bg-[var(--paper)] text-sm font-bold hover:bg-stone-100 disabled:opacity-50"
                 >
                   ⇄
                 </button>
               </div>
 
               <div className="md:col-span-3">
-                <label className="block text-xs font-bold text-[var(--region-b)]">
+                <label
+                  htmlFor="region-b"
+                  className="block text-xs font-bold text-[var(--region-b)]"
+                >
                   3. 후보 상권 B
                 </label>
                 <select
-                  aria-label="후보 상권 B 선택"
+                  id="region-b"
                   value={regionBId}
                   onChange={(e) => setRegionBId(e.target.value)}
-                  className="mt-1 min-h-[42px] w-full border border-[var(--region-b)] bg-white px-2.5 text-sm font-medium focus:outline-none md:mt-[46px]"
+                  className="mt-1 min-h-[42px] w-full border border-[var(--region-b)] bg-white px-2.5 text-sm font-medium focus:outline-none"
                 >
                   {availableRegions.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -575,57 +574,58 @@ export function OpenCheckApp() {
                 </select>
               </div>
 
-              <div className="flex items-end md:col-span-1">
+              <div className="md:col-span-1">
                 <button
                   type="submit"
-                  disabled={compareLoading || !leafKey || !regionAId || !regionBId || regionAId === regionBId}
+                  disabled={
+                    compareLoading ||
+                    cooldownSec > 0 ||
+                    !leafKey ||
+                    !regionAId ||
+                    !regionBId ||
+                    regionAId === regionBId
+                  }
                   className="min-h-[42px] w-full bg-[var(--ink)] px-3 text-sm font-bold text-white hover:bg-stone-800 disabled:cursor-not-allowed disabled:bg-stone-300"
                 >
-                  {compareLoading ? "분석 중" : "판정"}
+                  {compareLoading ? "분석" : cooldownSec > 0 ? `${cooldownSec}s` : "판정"}
                 </button>
               </div>
             </form>
 
             {regionAId && regionAId === regionBId && (
-              <p className="mt-2 text-xs text-red-700">
-                서로 다른 두 상권을 선택해 주세요.
+              <p className="mt-2 text-xs text-red-700">서로 다른 두 상권을 선택해 주세요.</p>
+            )}
+            {isDirtySelection && !compareLoading && (
+              <p className="mt-2 text-xs text-amber-800">
+                선택 값이 변경되었습니다. <strong>판정</strong> 버튼을 눌러 새 결과를 불러오세요.
               </p>
             )}
           </>
         )}
       </section>
 
-      {/* Stale warning if GenRank returned X-GenRank-Stale */}
       {telemetry?.staleAt && (
         <div className="mt-4 border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
-          안내: GenRank.com 지수 갱신 중으로 이전 확정 캐시 응답(
+          안내: GenRank.com 지수 갱신 또는 한도 보호로 이전 캐시 응답(
           {new Date(telemetry.staleAt).toLocaleString("ko-KR")})을 표시하고 있습니다.
         </div>
       )}
 
-      {/* Compare Error State */}
       {compareError && (
         <div className="mt-6 border-l-4 border-l-red-700 bg-red-50 p-4 text-sm">
-          <p className="font-bold text-red-950">
-            상권 비교 실패 ({compareError.code ?? "ERROR"})
-          </p>
+          <p className="font-bold text-red-950">상권 비교 실패 ({compareError.code ?? "ERROR"})</p>
           <p className="mt-1 text-red-900">{compareError.message}</p>
-          {compareError.retryAfterSec ? (
-            <p className="mt-1 text-xs text-red-800">
-              {compareError.retryAfterSec}초 후 다시 시도할 수 있습니다.
-            </p>
-          ) : null}
           <button
             type="button"
+            disabled={cooldownSec > 0}
             onClick={() => void runCompare(leafKey, regionAId, regionBId)}
-            className="mt-3 min-h-[38px] border border-red-900 bg-white px-3 text-xs font-semibold text-red-950 hover:bg-red-100"
+            className="mt-3 min-h-[38px] border border-red-900 bg-white px-3 text-xs font-semibold text-red-950 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            다시 시도
+            {cooldownSec > 0 ? `${cooldownSec}초 후 다시 시도` : "다시 시도"}
           </button>
         </div>
       )}
 
-      {/* Loading Skeleton */}
       {compareLoading && (
         <div className="mt-6 space-y-4">
           <div className="h-44 animate-pulse border border-[var(--line)] bg-white" />
@@ -637,22 +637,28 @@ export function OpenCheckApp() {
         </div>
       )}
 
-      {/* Main Verdict Dossier */}
       {!compareLoading && verdict && (
-        <main className="mt-6 space-y-8">
+        <main className={`mt-6 space-y-8 ${isDirtySelection ? "opacity-60 transition-opacity" : ""}`}>
+          {verdict.dataSkewWarnings.length > 0 && (
+            <div className="border-l-4 border-l-amber-600 bg-amber-50 px-4 py-2.5 text-xs text-amber-950">
+              {verdict.dataSkewWarnings.map((w, i) => (
+                <div key={i}>• {w}</div>
+              ))}
+            </div>
+          )}
+
           {/* 1. Final Verdict Banner */}
           <section className="print-break-avoid border-2 border-[var(--ink)] bg-white p-5 sm:p-6">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
               <div>
                 <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
-                  <span className="bg-[var(--ink)] px-2 py-0.5 text-white">
-                    최종 상권 판정서
-                  </span>
-                  <span className="text-[var(--muted)]">
-                    업종: {verdict.regionA.leafNameKo}
-                  </span>
+                  <span className="bg-[var(--ink)] px-2 py-0.5 text-white">상대 비교 판정서</span>
+                  <span className="text-[var(--muted)]">업종: {verdict.regionA.leafNameKo}</span>
                   <span className="text-[var(--muted)]">
                     · 측정 주: {verdict.regionA.weekStart}
+                    {verdict.regionB.weekStart !== verdict.regionA.weekStart
+                      ? ` / ${verdict.regionB.weekStart}`
+                      : ""}
                   </span>
                 </div>
                 <h2 className="mt-2.5 text-xl font-extrabold tracking-tight sm:text-2xl">
@@ -685,11 +691,8 @@ export function OpenCheckApp() {
               </div>
             </div>
 
-            {copyStatus && (
-              <p className="mt-2 text-xs font-semibold text-[var(--ok)]">{copyStatus}</p>
-            )}
+            {copyStatus && <p className="mt-2 text-xs font-semibold text-[var(--ok)]">{copyStatus}</p>}
 
-            {/* Score Summary Strip */}
             <div className="mt-5 grid grid-cols-1 gap-4 border-y border-[var(--line)] py-4 sm:grid-cols-2">
               {[
                 {
@@ -713,26 +716,31 @@ export function OpenCheckApp() {
                     style={{ backgroundColor: isWinner ? bg : "#ffffff" }}
                   >
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-bold" style={{ color }}>
                           후보 {key}
                         </span>
                         {isWinner && (
                           <span className="bg-[var(--ok)] px-1.5 py-0.5 text-[11px] font-bold text-white">
-                            신규 진입 유리
+                            AI 틈새 우위
                           </span>
                         )}
                       </div>
                       <div className="mt-0.5 text-lg font-extrabold">{region.regionNameKo}</div>
                       <div className="mt-0.5 text-xs text-[var(--muted)]">
-                        판정 등급: <strong className="text-[var(--ink)]">{region.entryGrade}</strong>{" "}
-                        · 활성 AI {region.activeModelCount}곳
+                        등급: <strong className="text-[var(--ink)]">{region.entryGrade}</strong> ·
+                        활성 AI {region.activeModelCount}/{region.totalModelCount}곳
+                        {region.demand?.naverPc != null && (
+                          <span className="ml-1.5 tabular-nums">
+                            · 검색수요지수 {region.demand.naverPc}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="text-[11px] text-[var(--muted)]">진입 유리도</div>
+                      <div className="text-[11px] text-[var(--muted)]">AI 추천 틈새</div>
                       <div className="tabular-nums text-3xl font-black" style={{ color }}>
-                        {region.entryOpportunityScore}
+                        {region.entryGapScore}
                         <span className="text-sm font-medium text-[var(--muted)]">/100</span>
                       </div>
                     </div>
@@ -741,7 +749,6 @@ export function OpenCheckApp() {
               })}
             </div>
 
-            {/* Data-backed reasons & cautions */}
             <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-12">
               <div className="md:col-span-8">
                 <h3 className="text-xs font-bold text-[var(--muted)] uppercase">
@@ -769,21 +776,38 @@ export function OpenCheckApp() {
             </div>
           </section>
 
-          {/* 2. Three Entry-Barrier Indicators */}
+          {/* 2. Three Reconciled Entry-Barrier Indicators */}
           <section className="print-break-avoid">
             <div className="mb-3 flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
               <h2 className="text-lg font-bold tracking-tight">
-                3대 진입장벽 지표 대조 (4주 집계 {verdict.regionA.windowFrom} ~{" "}
+                3대 AI 진입장벽 지표 대조 (4주 집계 {verdict.regionA.windowFrom} ~{" "}
                 {verdict.regionA.windowTo})
               </h2>
               <span className="text-xs text-[var(--muted)]">
-                산출식: 0.45×(100-독점도) + 0.35×분열도 + 0.20×출처 개방도
+                틈새 지수 = 0.50×(100-고착도) + 0.35×분열도 + 0.15×변동성
               </span>
             </div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
               <MetricCompareBar
-                label="① 상위 3곳 점유율 (CR3)"
-                hint={`기존 강자 TOP 3가 4주 AI 언급량을 차지하는 비중입니다. 낮을수록 신규 진입에 유리합니다 (정규화 HHI: ${verdict.regionA.regionNameKo} ${verdict.regionA.hhiIndex} · ${verdict.regionB.regionNameKo} ${verdict.regionB.hhiIndex}).`}
+                label="① 기존 강자 고착도"
+                hint={`4주 CR3(상위 3곳 점유율), 1위 언급률, 연속 1위 주수를 합산한 지표입니다. (HHI: ${verdict.regionA.hhiClassic} vs ${verdict.regionB.hhiClassic})`}
+                valueA={verdict.regionA.entrenchmentScore}
+                valueB={verdict.regionB.entrenchmentScore}
+                nameA={verdict.regionA.regionNameKo}
+                nameB={verdict.regionB.regionNameKo}
+                lowerIsBetter
+              />
+              <MetricCompareBar
+                label="② AI 추천 분열도"
+                hint="활성 AI 모델들이 서로 다른 가게를 추천하는 정도(1위 분산 + 상위 5곳 비겹침). 높을수록 파고들 틈이 큽니다."
+                valueA={verdict.regionA.disagreementIndex}
+                valueB={verdict.regionB.disagreementIndex}
+                nameA={verdict.regionA.regionNameKo}
+                nameB={verdict.regionB.regionNameKo}
+              />
+              <MetricCompareBar
+                label="③ 4주 상위 3곳 점유율 (CR3)"
+                hint={`4주 가중 언급량 상위 3곳 합산 비중입니다. (실질 경쟁 강자: ${verdict.regionA.effectiveCompetitors}곳 vs ${verdict.regionB.effectiveCompetitors}곳)`}
                 valueA={verdict.regionA.top3SharePct}
                 valueB={verdict.regionB.top3SharePct}
                 nameA={verdict.regionA.regionNameKo}
@@ -791,180 +815,77 @@ export function OpenCheckApp() {
                 unit="%"
                 lowerIsBetter
               />
-              <MetricCompareBar
-                label="② 6개 AI 의견 분열도"
-                hint="네이버·ChatGPT·Claude·구글이 서로 다른 가게를 추천하는 정도. 높을수록 특정 AI부터 먼저 뚫을 틈새가 큽니다."
-                valueA={verdict.regionA.disagreementIndex}
-                valueB={verdict.regionB.disagreementIndex}
-                nameA={verdict.regionA.regionNameKo}
-                nameB={verdict.regionB.regionNameKo}
-                unit="점"
-              />
-              <MetricCompareBar
-                label="③ 공략 가능 출처 비중"
-                hint="언론·공공문서가 아니라 플레이스·블로그·SNS·당근 등 창업자가 직접 운영 가능한 출처의 인용 비중입니다."
-                valueA={verdict.regionA.citationOpennessPct}
-                valueB={verdict.regionB.citationOpennessPct}
-                nameA={verdict.regionA.regionNameKo}
-                nameB={verdict.regionB.regionNameKo}
-                unit="%"
-              />
             </div>
           </section>
 
-          {/* 3. Incumbent Top 6 Comparison */}
+          {/* 3. Clickable Incumbent Top 6 Comparison */}
           <section className="print-break-avoid grid grid-cols-1 gap-4 lg:grid-cols-2">
             <IncumbentTable
               tag="후보 A"
               region={verdict.regionA}
               accentColor="var(--region-a)"
+              onSelectEntity={(entity, region) => setAutopsyTarget({ entity, region })}
             />
             <IncumbentTable
               tag="후보 B"
               region={verdict.regionB}
               accentColor="var(--region-b)"
+              onSelectEntity={(entity, region) => setAutopsyTarget({ entity, region })}
             />
           </section>
 
-          {/* 4. Citation Barrier Map & First 30-Day Marketing Playbook */}
-          <section className="print-break-avoid border-t border-[var(--line)] pt-8">
-            <p className="text-xs font-semibold tracking-wider text-[var(--muted)] uppercase">
-              Citation Barrier Map · First 30-Day Playbook
-            </p>
-            <h2 className="mt-1 text-xl font-bold tracking-tight">
-              AI가 실제로 긁어오는 출처 장벽 & 개업 첫 30일 마케팅 배분
-            </h2>
-            <p className="mt-1 text-sm text-[var(--muted)]">
-              두 후보 상권의 6개 AI 답변에서 실제로 인용된 URL 도메인을 분석해, 개업 직후 어디에
-              홍보 예산을 써야 AI 추천에 빨리 오르는지 비교합니다.
-            </p>
+          {/* 4. Multi-Week History Bump Chart */}
+          <HistoryBumpChart regionA={verdict.regionA} regionB={verdict.regionB} />
 
-            <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-              {[
-                {
-                  tag: "후보 A",
-                  region: verdict.regionA,
-                  color: "var(--region-a)",
-                },
-                {
-                  tag: "후보 B",
-                  region: verdict.regionB,
-                  color: "var(--region-b)",
-                },
-              ].map(({ tag, region, color }) => (
-                <div
-                  key={region.regionId}
-                  className="border border-[var(--line)] bg-white p-5"
-                >
-                  <div className="flex items-baseline justify-between border-b border-[var(--line)] pb-2.5">
-                    <div>
-                      <span className="text-xs font-bold" style={{ color }}>
-                        {tag}
-                      </span>
-                      <h3 className="text-base font-bold">{region.regionNameKo} 출처 구조</h3>
-                    </div>
-                    <span className="tabular-nums text-xs text-[var(--muted)]">
-                      이번 주 인용 {region.totalCitations}건
-                    </span>
-                  </div>
+          {/* 5. Per-AI Citation Heatmap + Industry-Safe Playbook */}
+          <CitationMatrix
+            regionA={verdict.regionA}
+            regionB={verdict.regionB}
+            citationMatrix={compareData?.citationMatrix ?? []}
+            citationMatrixWeek={compareData?.citationMatrixWeek ?? null}
+            nationalBenchmarkDomains={compareData?.nationalBenchmarkDomains ?? []}
+          />
 
-                  {/* Citation types bar list */}
-                  <div className="mt-4 space-y-2.5">
-                    {region.citationTypes.length === 0 ? (
-                      <p className="text-xs text-[var(--muted)]">
-                        이번 주 인용 출처 URL이 집계되지 않았습니다.
-                      </p>
-                    ) : (
-                      region.citationTypes.slice(0, 5).map((ct) => {
-                        const pct = Math.round(ct.share * 100);
-                        return (
-                          <div key={ct.type}>
-                            <div className="flex justify-between text-xs">
-                              <span className="font-medium">{ct.labelKo}</span>
-                              <span className="tabular-nums font-semibold">
-                                {pct}% ({ct.count}건)
-                              </span>
-                            </div>
-                            <div className="mt-1 h-1.5 w-full bg-stone-100">
-                              <div
-                                className="h-full"
-                                style={{
-                                  width: `${Math.max(2, pct)}%`,
-                                  backgroundColor: color,
-                                }}
-                              />
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-
-                  {/* Top cited domains */}
-                  {region.topDomains.length > 0 && (
-                    <div className="mt-4 border-t border-[var(--line)] pt-3">
-                      <div className="text-xs font-semibold text-[var(--muted)]">
-                        최다 인용 도메인 TOP 5
-                      </div>
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {region.topDomains.slice(0, 5).map((d) => (
-                          <span
-                            key={d.domain}
-                            className="border border-[var(--line)] bg-[var(--paper)] px-2 py-0.5 text-xs"
-                          >
-                            {d.domain}{" "}
-                            <strong className="tabular-nums">
-                              {Math.round(d.share * 100)}%
-                            </strong>
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Concrete 30-day founder action items */}
-                  <div className="mt-4 border-t border-[var(--line)] pt-3">
-                    <div className="text-xs font-bold">개업 첫 30일 실행 우선순위</div>
-                    <ol className="mt-1.5 space-y-1 text-xs leading-relaxed text-stone-700">
-                      {region.marketingPriorities.map((item, idx) => (
-                        <li key={idx}>
-                          {idx + 1}. {item}
-                        </li>
-                      ))}
-                    </ol>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          {/* 5. 6-AI Jury Verbatim Evidence */}
+          {/* 6. Verbatim AI Evidence Comparison */}
           <AiJuryPanel regionA={verdict.regionA} regionB={verdict.regionB} />
 
-          {/* 6. Interactive 90-Day Entry Simulator */}
+          {/* 7. Exact-Weight 90-Day Entry Simulator */}
           <EntrySimulator regionA={verdict.regionA} regionB={verdict.regionB} />
         </main>
       )}
 
-      {/* Footer Attribution & Quota Telemetry */}
-      <footer className="mt-12 border-t border-[var(--line-strong)] pt-5 pb-8 text-xs text-[var(--muted)]">
+      {/* Lazy On-Click Competitor Autopsy Drawer */}
+      <EntityAutopsyDrawer target={autopsyTarget} onClose={() => setAutopsyTarget(null)} />
+
+      {/* Footer with attribution & real quota telemetry */}
+      <footer className="mt-12 border-t border-[var(--line)] pt-5 text-xs text-[var(--muted)]">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <strong className="text-[var(--ink)]">출처: GenRank.com</strong> · 한국어 지역 AI 추천
-            지수(매주 일요일 00:00 KST 갱신) 기반 실측 분석 도구. 본 판정서는 상권 의사결정 참고
-            자료이며 GenRank.com이 특정 업체를 보증하지 않습니다.
+            지수(매주 일요일 00:00 KST 갱신) 기반 분석 도구입니다. 임대료·권리금·실제 매출은 별도
+            확인하세요.
           </div>
           {telemetry && (
             <div className="tabular-nums flex flex-wrap items-center gap-2 text-[11px]">
-              <span>캐시: {telemetry.cacheHit ? "HIT (호출 절약)" : "LIVE"}</span>
-              {telemetry.dailyRemaining !== null && telemetry.dailyLimit !== null && (
+              <span>캐시: {telemetry.cacheHit ? "HIT" : "LIVE"}</span>
+              {telemetry.dailyRemaining !== null && (
                 <span>
-                  · 일간 잔여 {telemetry.dailyRemaining}/{telemetry.dailyLimit}
+                  · 일간 {telemetry.dailyRemaining}
+                  {telemetry.dailyLimit ? `/${telemetry.dailyLimit}` : ""}
                 </span>
               )}
+              {telemetry.monthlyRemaining !== null && (
+                <span>
+                  · 월간 {telemetry.monthlyRemaining}
+                  {telemetry.monthlyLimit ? `/${telemetry.monthlyLimit}` : ""}
+                </span>
+              )}
+              {telemetry.rateLimitRemaining !== null && (
+                <span>· 분당 잔여 {telemetry.rateLimitRemaining}</span>
+              )}
               {telemetry.isSundayGuard && (
-                <span className="border border-stone-400 px-1.5 py-0.5 font-semibold text-stone-700">
-                  일요일 쿼터 보호 모드
+                <span className="border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-amber-900">
+                  일요일 보호 모드
                 </span>
               )}
             </div>
