@@ -4,11 +4,15 @@ import {
   analyzeRegion,
   buildCitationMatrix,
   classifyHhiBand,
+  classifyMarketQuadrant,
   compareRegions,
   computeAiDisagreement,
   computeClassicHhi,
   computeEffectiveCompetitors,
-  computeV72ModelScore,
+  computeRankDecayScore,
+  formatDisplayDomain,
+  isSelfCitationDomain,
+  shortModelName,
   simulateEntry,
 } from "../analytics";
 import { detectPlaybookDomain, getComplianceNote, getSourceMeta } from "../playbooks";
@@ -169,11 +173,27 @@ function makeVolatileHistory(): QuestionHistoryResponse {
 }
 
 describe("GenRank v7.2 OpenCheck v2 analytics engine", () => {
-  it("computes exact v7.2 nDCG decay scores", () => {
-    expect(computeV72ModelScore(1, 0.33)).toBeCloseTo(33.0, 4);
-    expect(computeV72ModelScore(2, 0.33)).toBeCloseTo(33 / (1 + Math.log10(2)), 4);
-    expect(computeV72ModelScore(10, 0.25)).toBeCloseTo(12.5, 4);
-    expect(computeV72ModelScore(null, 0.33)).toBe(0);
+  it("computes exact rank-decay scores (version-agnostic)", () => {
+    expect(computeRankDecayScore(1, 0.33)).toBeCloseTo(33.0, 4);
+    expect(computeRankDecayScore(2, 0.33)).toBeCloseTo(33 / (1 + Math.log10(2)), 4);
+    expect(computeRankDecayScore(10, 0.25)).toBeCloseTo(12.5, 4);
+    expect(computeRankDecayScore(null, 0.33)).toBe(0);
+  });
+
+  it("classifies 2-axis market quadrant, decodes punycode, detects self-citations, and formats retired models", () => {
+    expect(classifyMarketQuadrant(38, 98.65)).toBe("고수요·고분산 격전지");
+    expect(classifyMarketQuadrant(65, 15)).toBe("고착 철옹성");
+    expect(classifyMarketQuadrant(35, 15)).toBe("저수요·저고착 니치");
+    expect(classifyMarketQuadrant(55, 80)).toBe("고수요·고착 격전지");
+    expect(classifyMarketQuadrant(40, null)).toBe("수요 미측정·참고");
+
+    expect(isSelfCitationDomain("genrank.com")).toBe(true);
+    expect(isSelfCitationDomain("www.genrank.com")).toBe(true);
+    expect(isSelfCitationDomain("blog.naver.com")).toBe(false);
+
+    expect(shortModelName("serpapi/bing-copilot")).toBe("Bing 코파일럿");
+    expect(shortModelName("serpapi/google-ai-mode")).toBe("구글 AI모드");
+    expect(formatDisplayDomain("xn--939a4q91gu26b.kr")).not.toContain("xn--");
   });
 
   it("computes standard DOJ/FTC classic HHI (0..10000), bands, and ENP", () => {
@@ -333,7 +353,8 @@ describe("GenRank v7.2 OpenCheck v2 analytics engine", () => {
     );
 
     const verdict = compareRegions(a, b);
-    expect(verdict.dataSkewWarnings).toHaveLength(4);
+    // 4 core skew checks + optional pre-v7.0 panel history warning only when history present
+    expect(verdict.dataSkewWarnings.length).toBe(4);
   });
 
   it("simulates exact ties as 공동 N위 without contradicting #1 leader", () => {

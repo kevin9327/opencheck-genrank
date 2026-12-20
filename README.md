@@ -9,11 +9,11 @@
 ## 해결하는 문제와 기대 효과
 
 - **기존 방식**: 예비 창업자는 지도 별점이나 블로그 후기를 감으로 훑어보거나 AI 한 곳에만 물어본 뒤 수천만 원대 임대차·권리금 계약을 결정합니다. 어떤 동네가 터줏대감에게 이미 수주째 AI 추천을 잠식당했는지, 반대로 AI별 의견이 갈리고 상위권이 자주 교체되는 빈자리가 어디인지 비교하기 어렵습니다.
-- **OpenCheck의 접근**: 후보 상권 A와 B를 나란히 올리면 GenRank.com 실측 데이터 7종을 교차 분석해 **① 기존 강자 고착도 & DOJ/FTC 기준 HHI·유효 경쟁수(ENP) · ② 다주차(최대 12주) Top-5 궤적 및 교체율 · ③ AI별 인용 출처 의존도 히트맵(`responses/answers`) · ④ 업종별 컴플라이언스 안전 플레이북(의료기관 `의료법 제56조` 경고 포함) · ⑤ 가게 클릭 시 프랜차이즈/다지역 장악력 부검 드로어 · ⑥ 동점(`공동 N위`) 반영 1주 진입 시뮬레이터**를 한 장의 판정서로 보여줍니다.
+- **OpenCheck의 접근**: 후보 상권 A와 B를 나란히 올리면 GenRank.com 실측 API **9개 엔드포인트**를 교차 분석해 **① 검색 수요 × 고착도 2축 포지셔닝 사분면(`고수요·고분산 격전지` vs `고착 철옹성` 등) · ② DOJ/FTC 기준 HHI·유효 경쟁수(ENP)·다주차(최대 12주) Top-5 궤적 · ③ AI별 인용 출처 의존도 히트맵(`responses/answers`, `genrank.com` 자체 인용 필터링) · ④ 업종별 컴플라이언스 안전 플레이북(의료기관 `의료법 제56조` 경고 포함) · ⑤ 가게 클릭 시 프랜차이즈/AI별 4주 빈틈 채널 부검 드로어 · ⑥ 동점(`공동 N위`) 반영 1주 진입 시뮬레이터**를 한 장의 판정서로 보여줍니다.
 
 ---
 
-## GenRank.com API v2 활용 구조 (7개 엔드포인트)
+## GenRank.com API v2 활용 구조 (9개 엔드포인트)
 
 모든 호출은 **Next.js 서버 Route Handler**(`/api/genrank/*`)에서만 실행하며, API 키는 서버 환경변수(`GENRANK_API_KEY`)에만 둡니다.
 
@@ -35,7 +35,7 @@
 - **기존 강자 고착도 (`0~100`)**: `0.40 × CR3정규화(50%=100) + 0.35 × 1위 4주 언급률 + 0.25 × 1위 연속 유지율`.
 - **AI 추천 틈새 점수 (`0~100`)**: `0.50 × (100 - 고착도) + 0.35 × AI 분열도 + 0.15 × 변동성(다주차 교체율·1위 비연속률 또는 출처 개방도)`.
   - `65점 이상`: 틈새 뚜렷 · `50~64점`: 선별 진입 · `35~49점`: 경쟁 치열 · `35점 미만`: 고착 철옹성.
-- **출처 비중 정확도**: 링크 개수 합산 대신 GenRank 공식 명세(`responses / answers`)를 따라 **답변 기준Distinct 인용률**로 계산합니다. `other`·`media`·`reference`·`public`은 창업자 직접 공략 가능 채널 비중에서 제외합니다.
+- **출처 비중 정확도**: 링크 개수 합산 대신 GenRank 공식 명세(`responses / answers`)를 따라 **답변 기준 Distinct 인용률**로 계산합니다. `other`·`media`·`reference`·`public`은 창업자 직접 공략 가능 채널 비중에서 제외하며, 전국 대표 도메인 목록에서 자체 도메인(`genrank.com`)을 필터링하고 퓨니코드 한글 도메인을 디코딩해 표시합니다.
 - **1주 진입 시뮬레이터**: GenRank 방법론 감쇠 공식 `S(r, m) = [1 / (1 + log10(r))] × w_m`에 지역 원시 가중치(`rawWeight`)를 그대로 적용하고, 동점 시 `공동 N위`를 정확히 판정합니다.
 
 ### 한계 및 정직한 범위 안내
@@ -49,7 +49,7 @@
 - **진정한 LRU 캐시 + ETag (`304 Not Modified`)**: `Map` 접근 순서 갱신 기반 LRU(300개 상한)와 조건부 재검증으로 불필요한 호출을 줄입니다.
 - **In-flight 요청 합치기(Coalescing)**: 동일 경로 동시 요청을 단일 업스트림 호출로 병합합니다.
 - **엔트리별 쿼터 병합(`mergeTelemetry`)**: 전역 가변 상태 레이스 없이 분당(`rateLimitRemaining`)·일간·월간 잔여 쿼터를 집계합니다.
-- **CDN 캐싱 및 일요일(KST) 보호**: `/api/genrank/catalog` (`s-maxage=3600`), `/compare`·`/entity` (`s-maxage=86400, stale-while-revalidate=604800`). 일요일 KST 한도 축소 시 TTL을 자동 연장하고, `429`/`503` 시 캐시 폴백 또는 `Retry-After` 카운트다운을 안내합니다.
+- **CDN 캐싱 및 주차 롤오버 안전장치**: `/api/genrank/catalog` (`s-maxage=3600`), `/compare`·`/entity` (`s-maxage=86400, stale-while-revalidate=604800`, `&w={week_start}` 캐시 키 연동). 상권 `⇄` 전환은 클라이언트에서 즉시(0 API 호출) 처리하며, 일요일 KST 한도 축소 시 TTL을 자동 연장하고 `429`/`503` 시 캐시 폴백·부분 경고 배너·`Retry-After` 카운트다운을 안내합니다.
 
 ---
 
@@ -87,7 +87,8 @@ src/
 │  ├─ layout.tsx
 │  └─ page.tsx
 ├─ components/
-│  ├─ OpenCheckApp.tsx         # 메인 상권 비교 판정서 오케스트레이터
+│  ├─ OpenCheckApp.tsx         # 메인 상권 비교 판정서 오케스트레이터 (0-API swap, 시·도 optgroup)
+│  ├─ MarketQuadrant.tsx       # 검색 수요 × 고착도 2축 포지셔닝 SVG 사분면
 │  ├─ MetricCompareBar.tsx     # 낮을수록 유리한 지표 비교 막대
 │  ├─ IncumbentTable.tsx       # 클릭형 기존 강자 표 (4주 순위·신규진입·HHI/ENP)
 │  ├─ HistoryBumpChart.tsx     # 다주차 Top-5 순위 궤적 순수 SVG 범프 차트
