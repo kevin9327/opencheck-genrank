@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import {
   fetchCategoriesKo,
+  fetchMethodologyKo,
   fetchRegionalRunsKo,
   fetchRegionsKo,
   GenRankError,
+  mergeTelemetry,
 } from "@/lib/genrank-client";
-import type { CategoryItem, RegionItem } from "@/lib/types";
+import type { CategoryItem, MethodologyInfo, RegionItem } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +26,7 @@ interface PresetPair {
   regionBId: string;
 }
 
-const PREFERRED_LEAF_HINTS = ["cafe", "coffee", "dental", "dermatology", "pilates", "gym", "bakery", "chicken"];
+const PREFERRED_LEAF_HINTS = ["cafe", "dental", "dermatology", "dining", "hair", "pilates", "oriental"];
 const PREFERRED_REGION_HINTS = ["gangnam", "mapo", "seongsu", "songpa", "bundang", "haeundae", "suwon", "yongsan"];
 
 function pickPresets(
@@ -71,10 +73,11 @@ function pickPresets(
 
 export async function GET() {
   try {
-    const [regionsEnv, categoriesEnv, runsEnv] = await Promise.all([
+    const [regionsEnv, categoriesEnv, runsEnv, methodologyEnv] = await Promise.all([
       fetchRegionsKo(),
       fetchCategoriesKo(),
       fetchRegionalRunsKo().catch(() => null),
+      fetchMethodologyKo().catch(() => null),
     ]);
 
     const catByKey = new Map<string, CategoryItem>();
@@ -117,6 +120,7 @@ export async function GET() {
         nameKo: r.name_ko,
         nameEn: r.name_en,
         level: r.level,
+        parentId: r.parent_id ?? null,
         leafCount: r.leaves.length,
       }))
       .sort((a, b) => a.nameKo.localeCompare(b.nameKo, "ko"));
@@ -124,20 +128,37 @@ export async function GET() {
     const completedRun = runsEnv?.data.runs?.find((r) => r.status === "completed");
     const latestRun = runsEnv?.data.runs?.[0];
 
+    const methodology: MethodologyInfo = {
+      currentVersion: methodologyEnv?.data.current?.version ?? null,
+      effectiveFrom: methodologyEnv?.data.current?.effective_from ?? null,
+      nextVersion: methodologyEnv?.data.next?.version ?? null,
+      nextEffectiveFrom: methodologyEnv?.data.next?.effective_from ?? null,
+    };
+
+    const telemetry = mergeTelemetry([
+      regionsEnv.telemetry,
+      categoriesEnv.telemetry,
+      runsEnv?.telemetry,
+      methodologyEnv?.telemetry,
+    ]);
+
     return NextResponse.json(
       {
         latestCompletedWeek: completedRun?.week_start ?? latestRun?.week_start ?? null,
         runStatus: latestRun?.status ?? null,
+        questionsCompleted: completedRun?.questions_completed ?? null,
+        questionsTotal: completedRun?.questions_total ?? null,
+        methodology,
         totalRegions: regions.length,
         totalCategories: regionalCategories.length,
         categories: regionalCategories,
         regions,
         presets: pickPresets(regionalCategories, regionMap),
-        telemetry: regionsEnv.telemetry,
+        telemetry,
       },
       {
         headers: {
-          "Cache-Control": "public, s-maxage=300, stale-while-revalidate=3600",
+          "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
         },
       }
     );

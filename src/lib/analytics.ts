@@ -1,66 +1,28 @@
+import {
+  detectPlaybookDomain,
+  getComplianceNote,
+  getSourceMeta,
+  SOURCE_LABELS_KO,
+} from "./playbooks";
 import type {
+  CategoryCitationsResponse,
+  CategoryQuestionMeta,
   CitationDomainStat,
+  CitationMatrixRow,
   CitationTypeStat,
   ComparisonVerdict,
+  DemandSnapshot,
   EntityScoreRow,
+  HistoryAnalysis,
+  HistoryEntitySeries,
   ModelSurface,
   ModelVerdictRow,
+  QuestionHistoryResponse,
   QuestionResultsResponse,
   RegionAnalysis,
   SimulationOutcome,
   SourceType,
 } from "./types";
-
-export const SOURCE_TYPE_META: Record<
-  SourceType,
-  { labelKo: string; accessible: boolean; actionHint: string }
-> = {
-  directory: {
-    labelKo: "지도·플레이스·리뷰",
-    accessible: true,
-    actionHint: "네이버 플레이스·카카오맵 상세 정보, 대표 메뉴 사진, 방문자 리뷰 확보",
-  },
-  portal: {
-    labelKo: "포털 블로그·카페",
-    accessible: true,
-    actionHint: "동네 키워드 포함 네이버 블로그 체험단·지역 맘카페 실후기 축적",
-  },
-  social: {
-    labelKo: "SNS·유튜브",
-    accessible: true,
-    actionHint: "인스타그램 릴스·유튜브 쇼츠에 지역명+업종 해시태그와 매장 특징 노출",
-  },
-  community: {
-    labelKo: "지역 커뮤니티·당근",
-    accessible: true,
-    actionHint: "당근 동네생활·커뮤니티 단골 후기 및 개업 프로모션 게시",
-  },
-  shopping: {
-    labelKo: "커머스·예약 플랫폼",
-    accessible: true,
-    actionHint: "네이버 예약·캐치테이블·배달앱 메뉴 설명과 평점 관리",
-  },
-  media: {
-    labelKo: "언론·매거진",
-    accessible: false,
-    actionHint: "지역 매체·라이프스타일 매거진 보도자료 및 로컬 큐레이션 제보",
-  },
-  reference: {
-    labelKo: "백과·지식 문서",
-    accessible: false,
-    actionHint: "공식 브랜드 소개 페이지에 구조화 데이터(FAQ·Schema.org) 구축",
-  },
-  public: {
-    labelKo: "공공·지자체",
-    accessible: false,
-    actionHint: "지자체 착한가격업소·로컬크리에이터 인증 및 공공 DB 등재",
-  },
-  other: {
-    labelKo: "자사 웹·기타",
-    accessible: true,
-    actionHint: "공식 홈페이지·소개 페이지에 영업시간·주차·가격표 텍스트 명시",
-  },
-};
 
 export function normalizeWeightPct(weight: number): number {
   if (!Number.isFinite(weight) || weight <= 0) return 0;
@@ -68,13 +30,8 @@ export function normalizeWeightPct(weight: number): number {
 }
 
 /**
- * Exact GenRank.com v7.2 nDCG log-decay formula:
+ * GenRank.com rank-decay score formula:
  * S(r, m) = [1 / (1 + log10(r))] * w_m_pct
- * - Rank 1 -> 100.0% of w_m
- * - Rank 2 ->  76.9% of w_m
- * - Rank 3 ->  67.7% of w_m
- * - Rank 5 ->  58.8% of w_m
- * - Rank 10 -> 50.0% of w_m
  */
 export function computeV72ModelScore(rank: number | null, weight: number): number {
   if (rank === null || !Number.isFinite(rank) || rank < 1) return 0;
@@ -83,7 +40,7 @@ export function computeV72ModelScore(rank: number | null, weight: number): numbe
 }
 
 function normalizeSourceType(raw: string | null | undefined): SourceType {
-  if (raw && raw in SOURCE_TYPE_META) {
+  if (raw && raw in SOURCE_LABELS_KO) {
     return raw as SourceType;
   }
   return "other";
@@ -91,13 +48,6 @@ function normalizeSourceType(raw: string | null | undefined): SourceType {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
-}
-
-function classifyEntryGrade(score: number): RegionAnalysis["entryGrade"] {
-  if (score >= 68) return "진입 유망";
-  if (score >= 52) return "틈새 공략";
-  if (score >= 36) return "경쟁 치열";
-  return "철옹성";
 }
 
 function hasBatchim(word: string): boolean {
@@ -110,8 +60,19 @@ function hasBatchim(word: string): boolean {
   return false;
 }
 
-function josa(word: string, withB: string, withoutB: string): string {
+export function josa(word: string, withB: string, withoutB: string): string {
   return `${word}${hasBatchim(word) ? withB : withoutB}`;
+}
+
+export function shortModelName(modelId: string, fullName?: string): string {
+  const id = modelId.toLowerCase();
+  if (id.includes("naver-ai-overview")) return "네이버 브리핑";
+  if (id.includes("naver-ai-mode")) return "네이버 AI탭";
+  if (id.includes("google-ai-overview")) return "구글 AI개요";
+  if (id.includes("gpt") || id.includes("openai")) return "ChatGPT";
+  if (id.includes("claude") || id.includes("anthropic")) return "Claude";
+  if (id.includes("gemini")) return "Gemini";
+  return fullName ?? modelId.split("/").pop() ?? modelId;
 }
 
 function makeExcerpt(text: string, maxLen = 190): string {
@@ -130,26 +91,48 @@ function makeExcerpt(text: string, maxLen = 190): string {
 }
 
 /**
- * Compute normalized Herfindahl-Hirschman Index (0..100) from share array summing to ~1.
- * Single dominant shop -> 100; evenly split across N shops -> near 0.
+ * Standard DOJ/FTC Herfindahl-Hirschman Index (0..10000) from share array.
+ * - < 1500: 분산 (unconcentrated)
+ * - 1500..2500: 보통 집중 (moderately concentrated)
+ * - > 2500: 고집중 (highly concentrated)
  */
-export function computeHhiIndex(shares: number[]): number {
+export function computeClassicHhi(shares: number[]): number {
   const valid = shares.filter((s) => Number.isFinite(s) && s > 0);
   if (valid.length === 0) return 0;
-  if (valid.length === 1) return 100;
   const sum = valid.reduce((a, b) => a + b, 0);
-  const norm = valid.map((s) => s / sum);
-  const rawHhi = norm.reduce((acc, s) => acc + s * s, 0);
-  const minHhi = 1 / norm.length;
-  const normalized = (rawHhi - minHhi) / (1 - minHhi);
-  return Math.round(clamp(normalized * 100, 0, 100));
+  if (sum <= 0) return 0;
+  const raw = valid.reduce((acc, s) => {
+    const pct = (s / sum) * 100;
+    return acc + pct * pct;
+  }, 0);
+  return Math.round(clamp(raw, 0, 10000));
+}
+
+export function classifyHhiBand(hhiClassic: number): RegionAnalysis["hhiBand"] {
+  if (hhiClassic >= 2500) return "고집중";
+  if (hhiClassic >= 1500) return "보통 집중";
+  return "분산";
 }
 
 /**
- * Compute 6-AI Disagreement Index (0..100) from active model entity sets:
- * Combines:
- * 1) Leader diversity: distinct #1 shops / active models with a #1 pick
- * 2) Average pairwise non-overlap (1 - Jaccard) across top-5 sets of all model pairs
+ * Effective Number of Competitors (ENP = 1 / sum(s_i^2)).
+ * Intuitively translates market concentration into "feels like N real competitors".
+ */
+export function computeEffectiveCompetitors(shares: number[]): number {
+  const valid = shares.filter((s) => Number.isFinite(s) && s > 0);
+  if (valid.length === 0) return 0;
+  const sum = valid.reduce((a, b) => a + b, 0);
+  if (sum <= 0) return 0;
+  const hhiNorm = valid.reduce((acc, s) => {
+    const p = s / sum;
+    return acc + p * p;
+  }, 0);
+  return hhiNorm > 0 ? Math.round((1 / hhiNorm) * 10) / 10 : 0;
+}
+
+/**
+ * Compute AI Disagreement Index (0..100) from active model entity sets:
+ * Combines distinct #1 dispersion + pairwise non-overlap (1 - Jaccard) across Top 5.
  */
 export function computeAiDisagreement(
   modelSets: Array<{ top1Id: string | null; topIds: string[] }>
@@ -166,8 +149,7 @@ export function computeAiDisagreement(
   for (const m of active) {
     if (m.top1Id) leaders.add(m.top1Id);
   }
-  const leaderDiversity =
-    active.length > 1 ? (leaders.size - 1) / (active.length - 1) : 0;
+  const leaderDiversity = (leaders.size - 1) / (active.length - 1);
 
   let pairCount = 0;
   let totalNonOverlap = 0;
@@ -186,12 +168,216 @@ export function computeAiDisagreement(
     }
   }
   const avgNonOverlap = pairCount > 0 ? totalNonOverlap / pairCount : 0;
-  const combined = 0.5 * leaderDiversity + 0.5 * avgNonOverlap;
-
   return {
-    disagreementIndex: Math.round(clamp(combined * 100, 0, 100)),
+    disagreementIndex: Math.round(clamp((0.5 * leaderDiversity + 0.5 * avgNonOverlap) * 100, 0, 100)),
     distinctLeadersCount: leaders.size,
   };
+}
+
+/**
+ * Analyze multi-week regional history (/questions/{slug}/history?weeks=12)
+ * to measure true incumbent entrenchment, Top-1 streak, and Top-5 churn.
+ */
+export function analyzeHistory(
+  history: QuestionHistoryResponse | null | undefined,
+  models: ModelSurface[]
+): HistoryAnalysis | null {
+  if (!history || !history.points || history.points.length === 0) {
+    return null;
+  }
+
+  const nameMap = new Map<string, string>();
+  for (const e of history.entities ?? []) {
+    nameMap.set(e.id, e.name);
+  }
+
+  const weightMap = new Map<string, number>();
+  for (const m of models) {
+    weightMap.set(m.model_id, m.weight);
+  }
+
+  const weeks = Array.from(new Set(history.points.map((p) => p.week_start))).sort();
+  if (weeks.length === 0) return null;
+
+  // Per week -> per entity score & mention sum
+  const weeklyTopIds: string[][] = [];
+  const weeklyLeaderIds: Array<string | null> = [];
+  const weeklyRankByEntity = new Map<string, Map<string, { rank: number | null; mentionShare: number }>>();
+
+  for (const w of weeks) {
+    const pts = history.points.filter((p) => p.week_start === w);
+    const activeModelsInWeek = new Set(pts.map((p) => p.model_id)).size || 1;
+    const scoreByEnt = new Map<string, number>();
+    const mentionsByEnt = new Map<string, number>();
+
+    for (const p of pts) {
+      if (!p.mentioned || p.rank === null) continue;
+      const wRaw = weightMap.get(p.model_id) ?? 1 / Math.max(1, activeModelsInWeek);
+      scoreByEnt.set(p.entity_id, (scoreByEnt.get(p.entity_id) ?? 0) + computeV72ModelScore(p.rank, wRaw));
+      mentionsByEnt.set(p.entity_id, (mentionsByEnt.get(p.entity_id) ?? 0) + 1);
+    }
+
+    const sorted = Array.from(scoreByEnt.entries()).sort((a, b) => b[1] - a[1]);
+    weeklyLeaderIds.push(sorted[0]?.[0] ?? null);
+    weeklyTopIds.push(sorted.slice(0, 5).map(([id]) => id));
+
+    sorted.forEach(([entId], idx) => {
+      const m = weeklyRankByEntity.get(entId) ?? new Map();
+      const mentions = mentionsByEnt.get(entId) ?? 0;
+      m.set(w, {
+        rank: idx + 1,
+        mentionShare: mentions / activeModelsInWeek,
+      });
+      weeklyRankByEntity.set(entId, m);
+    });
+  }
+
+  // Consecutive Top-1 streak ending on the latest week
+  const latestLeader = weeklyLeaderIds[weeklyLeaderIds.length - 1] ?? null;
+  let top1StreakWeeks = 0;
+  if (latestLeader) {
+    for (let i = weeklyLeaderIds.length - 1; i >= 0; i--) {
+      if (weeklyLeaderIds[i] === latestLeader) top1StreakWeeks++;
+      else break;
+    }
+  }
+
+  const uniqueLeadersCount = new Set(weeklyLeaderIds.filter(Boolean)).size;
+
+  // Week-over-week Top-5 churn rate (avg % of slots replaced)
+  let churnSum = 0;
+  let churnTransitions = 0;
+  for (let i = 1; i < weeklyTopIds.length; i++) {
+    const prev = new Set(weeklyTopIds[i - 1]);
+    const curr = weeklyTopIds[i];
+    if (curr.length === 0) continue;
+    const replaced = curr.filter((id) => !prev.has(id)).length;
+    churnSum += replaced / curr.length;
+    churnTransitions++;
+  }
+  const top5TurnoverPct =
+    churnTransitions > 0 ? Math.round(clamp((churnSum / churnTransitions) * 100, 0, 100)) : 0;
+
+  // Latest Top-5 entities that weren't in Top-5 during the earliest measured half
+  const earlyTop5 = new Set<string>();
+  const earlyCut = Math.max(1, Math.floor(weeks.length / 2));
+  for (let i = 0; i < earlyCut; i++) {
+    weeklyTopIds[i].forEach((id) => earlyTop5.add(id));
+  }
+  const latestTop5 = weeklyTopIds[weeklyTopIds.length - 1] ?? [];
+  const newEntrantsTop5Count = latestTop5.filter((id) => !earlyTop5.has(id)).length;
+
+  // Track Top 5 entities from latest week (plus latest #1 if missing)
+  const trackedIds = Array.from(new Set(latestTop5)).slice(0, 5);
+  const series: HistoryEntitySeries[] = trackedIds.map((id) => {
+    const rec = weeklyRankByEntity.get(id);
+    const weekEntries = weeks.map((w) => {
+      const cell = rec?.get(w);
+      return {
+        weekStart: w,
+        rank: cell?.rank ?? null,
+        mentionShare: cell?.mentionShare ?? 0,
+      };
+    });
+    const ranked = weekEntries.map((x) => x.rank).filter((r): r is number => r !== null);
+    let streak = 0;
+    for (let i = weekEntries.length - 1; i >= 0; i--) {
+      if (weekEntries[i].rank === 1) streak++;
+      else break;
+    }
+    return {
+      entityId: id,
+      name: nameMap.get(id) ?? id,
+      weeks: weekEntries,
+      streakAtTop1: streak,
+      bestRank: ranked.length > 0 ? Math.min(...ranked) : 99,
+      latestRank: weekEntries[weekEntries.length - 1]?.rank ?? null,
+      isNewEntrant: !earlyTop5.has(id),
+    };
+  });
+
+  return {
+    weeks,
+    top1StreakWeeks,
+    top1CurrentName: latestLeader ? nameMap.get(latestLeader) ?? latestLeader : null,
+    uniqueLeadersCount,
+    top5TurnoverPct,
+    newEntrantsTop5Count,
+    series,
+  };
+}
+
+/**
+ * Build per-AI source dependency matrix from /categories/{leaf}/citations
+ * strictly following GenRank's responses/answers specification (docs.md).
+ */
+export function buildCitationMatrix(
+  citationsRes: CategoryCitationsResponse | null | undefined,
+  models: ModelSurface[],
+  domain: ReturnType<typeof detectPlaybookDomain>
+): CitationMatrixRow[] {
+  if (!citationsRes?.types || citationsRes.types.length === 0) return [];
+
+  const modelOrder = models.map((m) => m.model_id);
+  const rows: CitationMatrixRow[] = [];
+
+  for (const row of citationsRes.types) {
+    const sType = normalizeSourceType(row.type);
+    const byModelMap = new Map(row.by_model.map((bm) => [bm.model_id, bm]));
+    const orderedIds = modelOrder.length > 0 ? modelOrder : row.by_model.map((bm) => bm.model_id);
+
+    let sumResponses = 0;
+    let sumAnswers = 0;
+    const cells = orderedIds.map((mid) => {
+      const bm = byModelMap.get(mid);
+      const responses = bm?.responses ?? 0;
+      const answers = bm?.answers ?? 0;
+      sumResponses += responses;
+      sumAnswers += answers;
+      return {
+        modelId: mid,
+        modelShort: shortModelName(mid),
+        responses,
+        answers,
+        sharePct: answers > 0 ? Math.round((responses / answers) * 100) : 0,
+      };
+    });
+
+    if (sumResponses === 0) continue;
+
+    rows.push({
+      type: sType,
+      labelKo: getSourceMeta(sType, domain).labelKo,
+      totalSharePct: sumAnswers > 0 ? Math.round((sumResponses / sumAnswers) * 100) : 0,
+      cells,
+    });
+  }
+
+  return rows.sort((a, b) => b.totalSharePct - a.totalSharePct);
+}
+
+function extractDemandSnapshot(qMeta: CategoryQuestionMeta | null | undefined): DemandSnapshot | null {
+  if (!qMeta) return null;
+  return {
+    rankScore: qMeta.rank?.score ?? null,
+    naverPc: qMeta.signals?.naver_pc ?? null,
+    naverMobile: qMeta.signals?.naver_mobile ?? null,
+    google: qMeta.signals?.google ?? null,
+    published: qMeta.gate?.published ?? true,
+    weeksMeasured: qMeta.weeks_measured ?? null,
+    modelsAgreeing: qMeta.gate?.models_agreeing ?? null,
+    firstMeasuredWeek: qMeta.first_measured_week ?? null,
+  };
+}
+
+/**
+ * Calibrated grading across real Korean regional spread (no inflated "everything is 95점 진입 유망").
+ */
+function classifyEntryGrade(score: number): RegionAnalysis["entryGrade"] {
+  if (score >= 65) return "틈새 뚜렷";
+  if (score >= 50) return "선별 진입";
+  if (score >= 35) return "경쟁 치열";
+  return "고착 철옹성";
 }
 
 export function analyzeRegion(
@@ -202,8 +388,15 @@ export function analyzeRegion(
     regionNameKo: string;
     leafKey: string;
     leafNameKo: string;
+  },
+  extra?: {
+    history?: QuestionHistoryResponse | null;
+    questionMeta?: CategoryQuestionMeta | null;
   }
 ): RegionAnalysis {
+  const playbookDomain = detectPlaybookDomain(meta.leafKey, meta.leafNameKo);
+  const complianceNote = getComplianceNote(playbookDomain);
+
   const modelMap = new Map<string, ModelSurface>();
   for (const m of result.models ?? []) {
     modelMap.set(m.model_id, m);
@@ -221,15 +414,14 @@ export function analyzeRegion(
     }
   }
 
-  // 1. Per-model verdicts + current-week v7.2 entity score
+  // 1. Per-model verdicts + current-week rank-decay score (do NOT truncate before 4w fallback)
   const currentScoreByEntity = new Map<string, number>();
   const modelRanksByEntity = new Map<string, Record<string, number | null>>();
   const modelVerdicts: ModelVerdictRow[] = [];
+  const fullEntitiesByModel = new Map<string, Array<{ id: string; rank: number }>>();
   const disagreementInputs: Array<{ top1Id: string | null; topIds: string[] }> = [];
 
-  const responsesByModel = new Map(
-    (result.responses ?? []).map((r) => [r.model_id, r])
-  );
+  const responsesByModel = new Map((result.responses ?? []).map((r) => [r.model_id, r]));
 
   const orderedModels =
     result.models && result.models.length > 0
@@ -247,6 +439,10 @@ export function analyzeRegion(
     const resp = responsesByModel.get(model.model_id);
     const weightPct = Math.round(normalizeWeightPct(model.weight) * 10) / 10;
     const sortedEntities = [...(resp?.entities ?? [])].sort((a, b) => a.rank - b.rank);
+    fullEntitiesByModel.set(
+      model.model_id,
+      sortedEntities.map((e) => ({ id: e.id, rank: e.rank }))
+    );
 
     if (resp && resp.status === "ok" && sortedEntities.length > 0) {
       disagreementInputs.push({
@@ -255,21 +451,22 @@ export function analyzeRegion(
       });
       for (const ent of sortedEntities) {
         const pts = computeV72ModelScore(ent.rank, model.weight);
-        currentScoreByEntity.set(
-          ent.id,
-          (currentScoreByEntity.get(ent.id) ?? 0) + pts
-        );
+        currentScoreByEntity.set(ent.id, (currentScoreByEntity.get(ent.id) ?? 0) + pts);
         const rec = modelRanksByEntity.get(ent.id) ?? {};
         rec[model.model_id] = ent.rank;
         modelRanksByEntity.set(ent.id, rec);
       }
     }
 
+    const isSerp =
+      model.collection === "serp" || model.model_id.toLowerCase().startsWith("serpapi/");
+
     modelVerdicts.push({
       modelId: model.model_id,
       name: model.name,
+      rawWeight: model.weight,
       weightPct,
-      collection: model.collection ?? "api",
+      collection: isSerp ? "serp" : "api",
       status: resp?.status ?? "empty",
       topEntities: sortedEntities.slice(0, 6),
       citationCount: resp?.citations?.length ?? 0,
@@ -279,7 +476,7 @@ export function analyzeRegion(
     });
   }
 
-  // 2. 4-week cells aggregation (fallback to current week responses if cells_4w absent)
+  // 2. 4-week cells aggregation (full-list fallback if cells_4w absent)
   const cells = result.cells_4w?.cells ?? [];
   const entity4w = new Map<
     string,
@@ -318,7 +515,8 @@ export function analyzeRegion(
   } else {
     for (const mv of modelVerdicts) {
       if (mv.status !== "ok") continue;
-      for (const ent of mv.topEntities) {
+      const allEnts = fullEntitiesByModel.get(mv.modelId) ?? [];
+      for (const ent of allEnts) {
         const cur = entity4w.get(ent.id) ?? {
           mentions: 0,
           trials: 0,
@@ -343,21 +541,15 @@ export function analyzeRegion(
     0
   );
 
-  const entityIds = new Set<string>([
-    ...currentScoreByEntity.keys(),
-    ...entity4w.keys(),
-  ]);
+  const entityIds = new Set<string>([...currentScoreByEntity.keys(), ...entity4w.keys()]);
 
-  const rawRows: Omit<EntityScoreRow, "rank">[] = [];
+  const rawRows: Omit<EntityScoreRow, "rank" | "rank4w">[] = [];
   for (const id of entityIds) {
     const info = entityNameMap.get(id) ?? { id, slug: id, name: id };
     const stats = entity4w.get(id);
-    const currentWeekScore =
-      Math.round((currentScoreByEntity.get(id) ?? 0) * 10) / 10;
+    const currentWeekScore = Math.round((currentScoreByEntity.get(id) ?? 0) * 10) / 10;
     const weightedShare4w =
-      totalWeightedMentions > 0 && stats
-        ? stats.weightedMentions / totalWeightedMentions
-        : 0;
+      totalWeightedMentions > 0 && stats ? stats.weightedMentions / totalWeightedMentions : 0;
     const mentions4w = stats?.mentions ?? 0;
     const trials4w = stats?.trials ?? 0;
     const inclusionRate4w = trials4w > 0 ? mentions4w / trials4w : 0;
@@ -381,53 +573,72 @@ export function analyzeRegion(
     });
   }
 
-  rawRows.sort((a, b) => {
-    if (b.currentWeekScore !== a.currentWeekScore) {
-      return b.currentWeekScore - a.currentWeekScore;
-    }
-    if (b.weightedShare4w !== a.weightedShare4w) {
-      return b.weightedShare4w - a.weightedShare4w;
-    }
-    return b.mentions4w - a.mentions4w;
-  });
+  // Assign TRUE 4-week rank independently
+  const sortedBy4w = [...rawRows].sort(
+    (a, b) => b.weightedShare4w - a.weightedShare4w || b.mentions4w - a.mentions4w
+  );
+  const rank4wMap = new Map<string, number>();
+  sortedBy4w.forEach((row, idx) => rank4wMap.set(row.id, idx + 1));
 
-  const incumbents: EntityScoreRow[] = rawRows.map((row, idx) => ({
-    ...row,
-    rank: idx + 1,
-  }));
+  // Display incumbents sorted by current week score (for 1-week simulation comparison)
+  const incumbents: EntityScoreRow[] = [...rawRows]
+    .sort((a, b) => {
+      if (b.currentWeekScore !== a.currentWeekScore) return b.currentWeekScore - a.currentWeekScore;
+      if (b.weightedShare4w !== a.weightedShare4w) return b.weightedShare4w - a.weightedShare4w;
+      return b.mentions4w - a.mentions4w;
+    })
+    .map((row, idx) => ({
+      ...row,
+      rank: idx + 1,
+      rank4w: rank4wMap.get(row.id) ?? idx + 1,
+    }));
 
-  const sharesForHhi = incumbents
+  // Compute DOJ/FTC classic HHI, ENP, and TRUE 4-week CR3 using 4-week sorted shares
+  const shares4w = sortedBy4w
     .map((e) => (e.weightedShare4w > 0 ? e.weightedShare4w : e.currentWeekScore))
     .filter((v) => v > 0);
-  const hhiIndex = computeHhiIndex(sharesForHhi);
-
-  const shareTotal = sharesForHhi.reduce((a, b) => a + b, 0);
+  const hhiClassic = computeClassicHhi(shares4w);
+  const hhiBand = classifyHhiBand(hhiClassic);
+  const effectiveCompetitors = computeEffectiveCompetitors(shares4w);
+  const shareTotal = shares4w.reduce((a, b) => a + b, 0);
   const top3SharePct =
     shareTotal > 0
-      ? Math.round(
-          (sharesForHhi.slice(0, 3).reduce((a, b) => a + b, 0) / shareTotal) *
-            100
-        )
+      ? Math.round((shares4w.slice(0, 3).reduce((a, b) => a + b, 0) / shareTotal) * 100)
       : 0;
+  const top1InclusionPct = sortedBy4w[0]
+    ? Math.round(sortedBy4w[0].inclusionRate4w * 100)
+    : 0;
 
-  const { disagreementIndex, distinctLeadersCount } =
-    computeAiDisagreement(disagreementInputs);
+  const { disagreementIndex, distinctLeadersCount } = computeAiDisagreement(disagreementInputs);
 
-  // 3. Citations aggregation across all 6 regional AI responses
-  const typeCounts = new Map<SourceType, number>();
+  // 3. Citations using DISTINCT responses-per-model specification (GenRank docs.md)
+  const answeredResponses = (result.responses ?? []).filter((r) => r.status === "ok");
+  const totalAnsweredModels = answeredResponses.length;
+  const typeResponseSets = new Map<SourceType, Set<string>>();
   const domainCounts = new Map<
     string,
     { type: SourceType; count: number; urls: Map<string, string> }
   >();
   let totalCitations = 0;
+  let accessibleAnswers = 0;
 
-  for (const resp of result.responses ?? []) {
+  for (const resp of answeredResponses) {
+    const seenUrlsInAnswer = new Set<string>();
+    const typesInAnswer = new Set<SourceType>();
     for (const cit of resp.citations ?? []) {
+      const urlKey = cit.url?.trim() || `${cit.domain}`;
+      if (seenUrlsInAnswer.has(urlKey)) continue;
+      seenUrlsInAnswer.add(urlKey);
       totalCitations++;
+
       const sType = normalizeSourceType(cit.type);
-      typeCounts.set(sType, (typeCounts.get(sType) ?? 0) + 1);
-      const domain = (cit.domain || "unknown").toLowerCase();
-      const cur = domainCounts.get(domain) ?? {
+      typesInAnswer.add(sType);
+      const set = typeResponseSets.get(sType) ?? new Set<string>();
+      set.add(resp.model_id);
+      typeResponseSets.set(sType, set);
+
+      const domainKey = (cit.domain || "unknown").toLowerCase();
+      const cur = domainCounts.get(domainKey) ?? {
         type: sType,
         count: 0,
         urls: new Map<string, string>(),
@@ -436,25 +647,33 @@ export function analyzeRegion(
       if (cit.url && cur.urls.size < 2) {
         cur.urls.set(cit.url, cit.title?.trim() || cit.domain || cit.url);
       }
-      domainCounts.set(domain, cur);
+      domainCounts.set(domainKey, cur);
     }
+
+    const hasAccessible = Array.from(typesInAnswer).some((t) => SOURCE_LABELS_KO[t].accessible);
+    if (hasAccessible) accessibleAnswers++;
   }
 
-  const citationTypes: CitationTypeStat[] = Array.from(typeCounts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .map(([type, count]) => ({
-      type,
-      labelKo: SOURCE_TYPE_META[type].labelKo,
-      count,
-      share: totalCitations > 0 ? count / totalCitations : 0,
-      actionHint: SOURCE_TYPE_META[type].actionHint,
-    }));
+  const citationTypes: CitationTypeStat[] = Array.from(typeResponseSets.entries())
+    .sort((a, b) => b[1].size - a[1].size)
+    .map(([type, modelSet]) => {
+      const info = getSourceMeta(type, playbookDomain);
+      return {
+        type,
+        labelKo: info.labelKo,
+        responsesWithType: modelSet.size,
+        totalAnswers: totalAnsweredModels,
+        share: totalAnsweredModels > 0 ? modelSet.size / totalAnsweredModels : 0,
+        actionHint: info.actionHint,
+        accessible: info.accessible,
+      };
+    });
 
   const topDomains: CitationDomainStat[] = Array.from(domainCounts.entries())
     .sort((a, b) => b[1].count - a[1].count)
     .slice(0, 8)
-    .map(([domain, info]) => ({
-      domain,
+    .map(([domainKey, info]) => ({
+      domain: domainKey,
       type: info.type,
       count: info.count,
       share: totalCitations > 0 ? info.count / totalCitations : 0,
@@ -464,20 +683,40 @@ export function analyzeRegion(
       })),
     }));
 
-  const accessibleCitations = citationTypes
-    .filter((c) => SOURCE_TYPE_META[c.type].accessible)
-    .reduce((sum, c) => sum + c.count, 0);
+  // Distinct answers citing genuinely founder-controlled channels (excluding other/media/reference/public)
   const citationOpennessPct =
-    totalCitations > 0
-      ? Math.round((accessibleCitations / totalCitations) * 100)
-      : 50;
+    totalAnsweredModels > 0
+      ? Math.round((accessibleAnswers / totalAnsweredModels) * 100)
+      : 0;
 
-  // Transparent composite Entry Opportunity Score (higher = better for new shop entry)
-  const entryOpportunityScore = Math.round(
+  // 4. Multi-week history analysis (optional enrichment)
+  const history = analyzeHistory(extra?.history ?? null, orderedModels);
+  const demand = extractDemandSnapshot(extra?.questionMeta ?? null);
+
+  // 5. Transparent, calibrated Entrenchment & AI Recommendation Gap Score (0..100)
+  // Entrenchment combines:
+  // - CR3 relative to 50% high-concentration mark
+  // - Top-1 4-week mention rate (how relentlessly AI keeps naming #1)
+  // - Multi-week Top-1 streak ratio (if history is available)
+  const cr3Norm = clamp((top3SharePct / 50) * 100, 0, 100);
+  const top1LockNorm = clamp(top1InclusionPct, 0, 100);
+  const streakNorm =
+    history && history.weeks.length > 0
+      ? clamp((history.top1StreakWeeks / history.weeks.length) * 100, 0, 100)
+      : top1LockNorm;
+
+  const entrenchmentScore = Math.round(
+    clamp(0.4 * cr3Norm + 0.35 * top1LockNorm + 0.25 * streakNorm, 0, 100)
+  );
+
+  // Relative AI Recommendation Gap Score (exact formula displayed in UI!)
+  // = 0.50 * (100 - entrenchmentScore) + 0.35 * disagreementIndex + 0.15 * (history ? 100 - streakNorm : citationOpennessPct)
+  const volatilityFactor = history
+    ? clamp(0.6 * history.top5TurnoverPct + 0.4 * (100 - streakNorm), 0, 100)
+    : citationOpennessPct;
+  const entryGapScore = Math.round(
     clamp(
-      0.45 * (100 - hhiIndex) +
-        0.35 * disagreementIndex +
-        0.2 * citationOpennessPct,
+      0.5 * (100 - entrenchmentScore) + 0.35 * disagreementIndex + 0.15 * volatilityFactor,
       0,
       100
     )
@@ -485,11 +724,11 @@ export function analyzeRegion(
 
   const marketingPriorities = citationTypes.slice(0, 3).map((c) => {
     const pct = Math.round(c.share * 100);
-    return `[${c.labelKo} ${pct}%] ${c.actionHint}`;
+    return `[${c.labelKo} · 응답 ${c.responsesWithType}/${c.totalAnswers} (${pct}%)] ${c.actionHint}`;
   });
   if (marketingPriorities.length === 0) {
     marketingPriorities.push(
-      "인용 링크가 적은 상권입니다. 네이버 플레이스 상세 정보와 지역 블로그 후기를 우선 확보하세요."
+      `인용 URL이 부족한 상권입니다. ${getSourceMeta("directory", playbookDomain).actionHint}`
     );
   }
 
@@ -499,27 +738,39 @@ export function analyzeRegion(
     regionNameKo: meta.regionNameKo,
     leafKey: meta.leafKey,
     leafNameKo: meta.leafNameKo,
+    playbookDomain,
     questionSlug: result.question.slug,
     questionText: result.question.text,
+    questionStatus: result.question.status ?? "active",
+    replacedBy: result.question.replaced_by ?? null,
     weekStart: result.week_start,
     windowFrom: result.cells_4w?.from_week ?? result.week_start,
     windowTo: result.cells_4w?.to_week ?? result.week_start,
     methodologyVersion: result.methodology_version,
     activeModelCount: disagreementInputs.length,
+    totalModelCount: orderedModels.length,
     totalEntities4w: incumbents.length,
-    hhiIndex,
+    hhiClassic,
+    hhiBand,
+    effectiveCompetitors,
     top3SharePct,
+    top1InclusionPct,
     disagreementIndex,
     distinctLeadersCount,
     citationOpennessPct,
-    entryOpportunityScore,
-    entryGrade: classifyEntryGrade(entryOpportunityScore),
+    entrenchmentScore,
+    entryGapScore,
+    entryGrade: classifyEntryGrade(entryGapScore),
     incumbents,
     models: modelVerdicts,
     citationTypes,
     topDomains,
     totalCitations,
+    totalAnsweredModels,
     marketingPriorities,
+    complianceNote,
+    history,
+    demand,
   };
 }
 
@@ -527,7 +778,7 @@ export function compareRegions(
   regionA: RegionAnalysis,
   regionB: RegionAnalysis
 ): ComparisonVerdict {
-  const diff = regionA.entryOpportunityScore - regionB.entryOpportunityScore;
+  const diff = regionA.entryGapScore - regionB.entryGapScore;
   const absDiff = Math.abs(diff);
 
   let winner: "A" | "B" | "TIE";
@@ -542,53 +793,78 @@ export function compareRegions(
 
   const headline =
     winner === "TIE"
-      ? `${josa(regionA.regionNameKo, "과", "와")} ${josa(regionB.regionNameKo, "은", "는")} AI 진입장벽이 팽팽합니다 (${regionA.entryOpportunityScore}점 vs ${regionB.entryOpportunityScore}점)`
-      : `신규 개업 기준으로는 ${josa(fav.regionNameKo, "이", "가")} ${other.regionNameKo}보다 ${absDiff}점 더 유리합니다`;
+      ? `${josa(regionA.regionNameKo, "과", "와")} ${josa(regionB.regionNameKo, "은", "는")} AI 추천 빈자리가 비슷합니다 (${regionA.entryGapScore}점 vs ${regionB.entryGapScore}점)`
+      : `AI 추천 틈새 기준으로는 ${josa(fav.regionNameKo, "이", "가")} ${other.regionNameKo}보다 ${absDiff}점 넓습니다`;
 
   const reasons: string[] = [];
 
-  if (fav.hhiIndex < other.hhiIndex) {
+  if (fav.entrenchmentScore < other.entrenchmentScore) {
     reasons.push(
-      `독점도 우위: ${fav.regionNameKo}의 AI 독점도(HHI ${fav.hhiIndex})가 ${other.regionNameKo}(HHI ${other.hhiIndex})보다 낮아 기존 강자 쏠림이 덜합니다 (상위 3곳 점유율 ${fav.top3SharePct}% vs ${other.top3SharePct}%).`
+      `고착도 차이: ${josa(fav.regionNameKo, "은", "는")} 기존 강자 고착도가 ${fav.entrenchmentScore}점(4주 CR3 ${fav.top3SharePct}%, 1위 언급률 ${fav.top1InclusionPct}%)으로, ${other.regionNameKo}(${other.entrenchmentScore}점 · CR3 ${other.top3SharePct}%)보다 덜 굳어 있습니다.`
     );
-  } else if (other.hhiIndex < fav.hhiIndex) {
+  } else if (other.entrenchmentScore < fav.entrenchmentScore) {
     reasons.push(
-      `집중도 참고: 독점도는 ${other.regionNameKo}(HHI ${other.hhiIndex})가 더 낮지만, 종합 틈새 지표에서는 ${josa(fav.regionNameKo, "이", "가")} 앞섭니다.`
+      `고착도 참고: 4주 상위 3곳 점유율은 ${other.regionNameKo}(${other.top3SharePct}%)가 더 낮지만, AI 분열·변동성 지표에서 ${josa(fav.regionNameKo, "이", "가")} 앞섭니다.`
     );
   }
 
   if (fav.disagreementIndex > other.disagreementIndex) {
     reasons.push(
-      `AI 의견 분열 틈새: ${josa(fav.regionNameKo, "은", "는")} 6개 AI의 의견 분열도가 ${fav.disagreementIndex}점(1위 후보 ${fav.distinctLeadersCount}곳 분산)으로, ${other.regionNameKo}(${other.disagreementIndex}점)보다 특정 AI 1~2곳부터 먼저 뚫기 좋습니다.`
+      `AI 분열 틈새: ${josa(fav.regionNameKo, "은", "는")} 활성 ${fav.activeModelCount}개 AI의 의견 분열도가 ${fav.disagreementIndex}점(1위 후보 ${fav.distinctLeadersCount}곳)으로 ${other.regionNameKo}(${other.disagreementIndex}점)보다 특정 채널 공략 여지가 큽니다.`
     );
   } else {
     reasons.push(
-      `AI 합의 구조: 두 지역 모두 AI별 추천 편차가 존재하며, ${fav.regionNameKo}의 1위 후보는 ${fav.distinctLeadersCount}곳, ${josa(other.regionNameKo, "은", "는")} ${other.distinctLeadersCount}곳입니다.`
+      `AI 합의 구조: 두 지역 모두 AI별 추천 편차가 있으며, ${fav.regionNameKo} 1위 후보는 ${fav.distinctLeadersCount}곳, ${josa(other.regionNameKo, "은", "는")} ${other.distinctLeadersCount}곳입니다.`
+    );
+  }
+
+  if (fav.history && other.history) {
+    reasons.push(
+      `최근 ${fav.history.weeks.length}주 변동성: ${fav.regionNameKo} 1위 연속 유지 ${fav.history.top1StreakWeeks}주(상위 5곳 교체율 ${fav.history.top5TurnoverPct}%) vs ${other.regionNameKo} 1위 연속 유지 ${other.history.top1StreakWeeks}주(교체율 ${other.history.top5TurnoverPct}%).`
     );
   }
 
   const topChannelFav = fav.citationTypes[0];
   if (topChannelFav) {
     reasons.push(
-      `출처 진입 경로: ${fav.regionNameKo}의 AI 인용 중 창업자가 직접 공략 가능한 채널 비중이 ${fav.citationOpennessPct}%이며, 최다 인용 출처는 '${topChannelFav.labelKo}'(${Math.round(topChannelFav.share * 100)}%)입니다.`
+      `최다 인용 출처: ${fav.regionNameKo}에서는 '${topChannelFav.labelKo}'가 응답 ${topChannelFav.responsesWithType}/${topChannelFav.totalAnswers}건(${Math.round(topChannelFav.share * 100)}%)에서 인용되었습니다.`
     );
   }
 
   const cautions: string[] = [];
+  if (fav.complianceNote) {
+    cautions.push(fav.complianceNote);
+  }
   if (fav.incumbents[0] && fav.incumbents[0].inclusionRate4w >= 0.7) {
     cautions.push(
-      `${fav.regionNameKo} 1위 '${fav.incumbents[0].name}'의 4주 언급률이 ${Math.round(fav.incumbents[0].inclusionRate4w * 100)}%로 높아 정면 콘셉트 충돌은 피해야 합니다.`
+      `${fav.regionNameKo} 1위 '${fav.incumbents[0].name}'의 4주 언급률이 ${Math.round(fav.incumbents[0].inclusionRate4w * 100)}%로 높아 정면 콘셉트 충돌은 피하세요.`
     );
   }
   if (fav.totalCitations < 5 || other.totalCitations < 5) {
     cautions.push(
-      `일부 지역은 이번 주 인용 URL 표본이 적어(A: ${regionA.totalCitations}건, B: ${regionB.totalCitations}건) 출처 비중 해석 시 4주 언급률과 함께 보세요.`
+      `일부 지역은 이번 주 인용 URL 표본이 적어(A: ${regionA.totalCitations}건, B: ${regionB.totalCitations}건) 출처 비중 해석 시 주의가 필요합니다.`
     );
   }
-  if (cautions.length === 0) {
-    cautions.push(
-      `GenRank.com 지수는 매주 일요일 00:00(KST) 갱신됩니다. 계약 직전 주간 변동 추이를 한 번 더 확인하세요.`
+  cautions.push(
+    "본 점수는 AI 추천 데이터 기반의 상대 틈새 지표이며, 임대료·권리금·유동인구·실제 매출은 별도 현장 실사가 필수입니다."
+  );
+
+  const dataSkewWarnings: string[] = [];
+  if (regionA.weekStart !== regionB.weekStart) {
+    dataSkewWarnings.push(
+      `측정 주차가 서로 다릅니다 (A: ${regionA.weekStart} vs B: ${regionB.weekStart}).`
     );
+  }
+  if (regionA.methodologyVersion !== regionB.methodologyVersion) {
+    dataSkewWarnings.push(
+      `방법론 버전이 서로 다릅니다 (A: v${regionA.methodologyVersion} vs B: v${regionB.methodologyVersion}).`
+    );
+  }
+  if (regionA.questionStatus === "retired" || regionB.questionStatus === "retired") {
+    dataSkewWarnings.push("종료(retired)된 질문 데이터가 포함되어 있습니다. 대체 질문을 확인하세요.");
+  }
+  if (regionA.demand?.published === false || regionB.demand?.published === false) {
+    dataSkewWarnings.push("표본 부족으로 공식 게시 게이트(publish gate) 미만인 지역이 포함되어 있습니다.");
   }
 
   return {
@@ -597,13 +873,15 @@ export function compareRegions(
     headline,
     reasons,
     cautions,
+    dataSkewWarnings,
     regionA,
     regionB,
   };
 }
 
 /**
- * Simulate a brand-new shop's predicted rank inside a region using exact GenRank v7.2 weights.
+ * Simulate a brand-new shop's predicted 1-week panel rank using exact raw GenRank weights.
+ * Properly handles exact ties (strictly > for higherCount, reports isTiedRank & tiedEntities).
  */
 export function simulateEntry(
   region: RegionAnalysis,
@@ -612,28 +890,37 @@ export function simulateEntry(
   let score = 0;
   for (const m of region.models) {
     const rank = targetRanksByModel[m.modelId] ?? null;
-    score += computeV72ModelScore(rank, m.weightPct);
+    score += computeV72ModelScore(rank, m.rawWeight ?? m.weightPct);
   }
   const simulatedScore = Math.round(score * 10) / 10;
 
   const incumbents = region.incumbents;
-  const beatsEntities = incumbents
-    .filter((e) => simulatedScore > e.currentWeekScore)
+  const eps = 0.05;
+  const strictlyHigher = incumbents.filter((e) => e.currentWeekScore > simulatedScore + eps);
+  const tiedEntities = incumbents
+    .filter((e) => Math.abs(e.currentWeekScore - simulatedScore) <= eps)
     .map((e) => e.name);
-  const higherCount = incumbents.filter(
-    (e) => e.currentWeekScore >= simulatedScore
-  ).length;
-  const predictedRank = simulatedScore > 0 ? higherCount + 1 : incumbents.length + 1;
+  const beatsEntities = incumbents
+    .filter((e) => simulatedScore > e.currentWeekScore + eps)
+    .map((e) => e.name);
+
+  const predictedRank = simulatedScore > 0 ? strictlyHigher.length + 1 : incumbents.length + 1;
+  const isTiedRank = simulatedScore > 0 && tiedEntities.length > 0;
 
   const top1Score = incumbents[0]?.currentWeekScore ?? 0;
-  const top3Score = incumbents[2]?.currentWeekScore ?? incumbents[incumbents.length - 1]?.currentWeekScore ?? 0;
+  const top3Score =
+    incumbents[2]?.currentWeekScore ?? incumbents[incumbents.length - 1]?.currentWeekScore ?? 0;
 
   return {
     simulatedScore,
     predictedRank,
+    isTiedRank,
     totalRanked: incumbents.length + 1,
     beatsEntities,
+    tiedEntities,
     gapToTop1: Math.max(0, Math.round((top1Score - simulatedScore) * 10) / 10),
     gapToTop3: Math.max(0, Math.round((top3Score - simulatedScore) * 10) / 10),
+    isAtLeastTop1: simulatedScore > 0 && predictedRank === 1,
+    isAtLeastTop3: simulatedScore > 0 && predictedRank <= 3,
   };
 }

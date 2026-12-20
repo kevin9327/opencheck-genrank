@@ -1,12 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { analyzeRegion, compareRegions } from "@/lib/analytics";
+import { analyzeRegion, buildCitationMatrix, compareRegions } from "@/lib/analytics";
 import {
   fetchCategoriesKo,
   fetchCategoryCitationsKo,
+  fetchCategoryQuestionMeta,
   fetchRegionalQuestionResults,
+  fetchQuestionHistory,
   fetchRegionsKo,
   GenRankError,
+  mergeTelemetry,
 } from "@/lib/genrank-client";
+import { detectPlaybookDomain } from "@/lib/playbooks";
 
 export const dynamic = "force-dynamic";
 
@@ -70,44 +74,93 @@ export async function GET(req: NextRequest) {
 
     const catInfo = categoriesEnv.data.categories.find((c) => c.key === leafKey);
     const leafNameKo = catInfo?.name_ko ?? leafKey;
+    const playbookDomain = detectPlaybookDomain(leafKey, leafNameKo);
 
-    const [resA, resB, nationalCitations] = await Promise.all([
+    // Core results are required; history, citations matrix, and demand signals enrich gracefully
+    const [resA, resB] = await Promise.all([
       fetchRegionalQuestionResults(leafKey, regA.slug, regA.id),
       fetchRegionalQuestionResults(leafKey, regB.slug, regB.id),
-      fetchCategoryCitationsKo(leafKey).catch(() => null),
     ]);
 
-    const analysisA = analyzeRegion(resA.data, {
-      regionId: regA.id,
-      regionSlug: regA.slug,
-      regionNameKo: regA.name_ko,
-      leafKey,
-      leafNameKo,
-    });
+    const [histA, histB, categoryCitations, qMetaA, qMetaB] = await Promise.all([
+      fetchQuestionHistory(leafKey, regA.slug, regA.id, 12).catch(() => null),
+      fetchQuestionHistory(leafKey, regB.slug, regB.id, 12).catch(() => null),
+      fetchCategoryCitationsKo(leafKey).catch(() => null),
+      fetchCategoryQuestionMeta(leafKey, regA.id).catch(() => null),
+      fetchCategoryQuestionMeta(leafKey, regB.id).catch(() => null),
+    ]);
 
-    const analysisB = analyzeRegion(resB.data, {
-      regionId: regB.id,
-      regionSlug: regB.slug,
-      regionNameKo: regB.name_ko,
-      leafKey,
-      leafNameKo,
-    });
+    const slugA = `${leafKey}--${regA.slug}`;
+    const slugB = `${leafKey}--${regB.slug}`;
+    const matchedMetaA =
+      qMetaA?.data.questions?.find((q) => q.slug === slugA) ??
+      qMetaA?.data.questions?.[0] ??
+      null;
+    const matchedMetaB =
+      qMetaB?.data.questions?.find((q) => q.slug === slugB) ??
+      qMetaB?.data.questions?.[0] ??
+      null;
+
+    const analysisA = analyzeRegion(
+      resA.data,
+      {
+        regionId: regA.id,
+        regionSlug: regA.slug,
+        regionNameKo: regA.name_ko,
+        leafKey,
+        leafNameKo,
+      },
+      {
+        history: histA?.data ?? null,
+        questionMeta: matchedMetaA,
+      }
+    );
+
+    const analysisB = analyzeRegion(
+      resB.data,
+      {
+        regionId: regB.id,
+        regionSlug: regB.slug,
+        regionNameKo: regB.name_ko,
+        leafKey,
+        leafNameKo,
+      },
+      {
+        history: histB?.data ?? null,
+        questionMeta: matchedMetaB,
+      }
+    );
 
     const verdict = compareRegions(analysisA, analysisB);
+    const citationMatrix = buildCitationMatrix(
+      categoryCitations?.data ?? null,
+      resA.data.models ?? [],
+      playbookDomain
+    );
+
+    const telemetry = mergeTelemetry([
+      regionsEnv.telemetry,
+      categoriesEnv.telemetry,
+      resA.telemetry,
+      resB.telemetry,
+      histA?.telemetry,
+      histB?.telemetry,
+      categoryCitations?.telemetry,
+      qMetaA?.telemetry,
+      qMetaB?.telemetry,
+    ]);
 
     return NextResponse.json(
       {
         verdict,
-        nationalBenchmarkDomains: nationalCitations?.data.domains?.slice(0, 6) ?? [],
-        telemetry: {
-          ...resB.telemetry,
-          cacheHit: resA.telemetry.cacheHit && resB.telemetry.cacheHit,
-          staleAt: resA.telemetry.staleAt ?? resB.telemetry.staleAt,
-        },
+        citationMatrix,
+        citationMatrixWeek: categoryCitations?.data.week_start ?? null,
+        nationalBenchmarkDomains: categoryCitations?.data.domains?.slice(0, 6) ?? [],
+        telemetry,
       },
       {
         headers: {
-          "Cache-Control": "public, s-maxage=300, stale-while-revalidate=3600",
+          "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=604800",
         },
       }
     );
