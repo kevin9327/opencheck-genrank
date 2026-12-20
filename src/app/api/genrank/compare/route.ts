@@ -1,11 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
-import { analyzeRegion, buildCitationMatrix, compareRegions, isSelfCitationDomain } from "@/lib/analytics";
+import {
+  analyzeRegion,
+  buildCitationMatrix,
+  compareRegions,
+  computeRegionalSourceAverages,
+  isSelfCitationDomain,
+} from "@/lib/analytics";
 import {
   fetchCategoriesKo,
   fetchCategoryCitationsKo,
   fetchCategoryQuestionMeta,
-  fetchRegionalQuestionResults,
   fetchQuestionHistory,
+  fetchRegionalQuestionResults,
+  fetchRegionalSourcesKo,
   fetchRegionsKo,
   GenRankError,
   mergeTelemetry,
@@ -83,7 +90,7 @@ export async function GET(req: NextRequest) {
     ]);
 
     const partialWarnings: string[] = [];
-    const [histA, histB, categoryCitations, qMetaA, qMetaB] = await Promise.all([
+    const [histA, histB, categoryCitations, qMetaA, qMetaB, regionalSources] = await Promise.all([
       fetchQuestionHistory(leafKey, regA.slug, regA.id, 12).catch(() => {
         partialWarnings.push(`${regA.name_ko} 다주간 이력 조회를 일시적으로 건너뛰었습니다.`);
         return null;
@@ -102,6 +109,10 @@ export async function GET(req: NextRequest) {
       }),
       fetchCategoryQuestionMeta(leafKey, regB.id).catch(() => {
         partialWarnings.push(`${regB.name_ko} 검색 수요 지표 조회를 일시적으로 건너뛰었습니다.`);
+        return null;
+      }),
+      fetchRegionalSourcesKo().catch(() => {
+        partialWarnings.push("전국 지역 평균 출처 벤치마크 조회를 일시적으로 건너뛰었습니다.");
         return null;
       }),
     ]);
@@ -148,13 +159,12 @@ export async function GET(req: NextRequest) {
     );
 
     const verdict = compareRegions(analysisA, analysisB);
-    if (partialWarnings.length > 0) {
-      verdict.dataSkewWarnings.push(...partialWarnings);
-    }
+    const nationalAvgByType = computeRegionalSourceAverages(regionalSources?.data ?? null);
     const citationMatrix = buildCitationMatrix(
       categoryCitations?.data ?? null,
       resA.data.models ?? [],
-      playbookDomain
+      playbookDomain,
+      nationalAvgByType
     );
 
     // Filter self-referential genrank.com domain from founder benchmark strip
@@ -172,11 +182,13 @@ export async function GET(req: NextRequest) {
       categoryCitations?.telemetry,
       qMetaA?.telemetry,
       qMetaB?.telemetry,
+      regionalSources?.telemetry,
     ]);
 
     return NextResponse.json(
       {
         verdict,
+        partialWarnings,
         citationMatrix,
         citationMatrixWeek: categoryCitations?.data.week_start ?? null,
         nationalBenchmarkDomains,

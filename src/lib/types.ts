@@ -229,6 +229,7 @@ export interface EntityOverviewResponse {
     aliases?: string[];
     parent?: { id: string; slug: string; name: string } | null;
     parent_entity_id?: string | null;
+    region?: { id: string; slug: string; level?: string; name_ko?: string; name_en?: string } | null;
   };
   categories?: Array<{
     category_key?: string;
@@ -289,6 +290,35 @@ export interface EntityOverviewResponse {
   partial?: boolean | unknown[];
 }
 
+export interface EntitySearchItem {
+  id: string;
+  slug: string;
+  name: string;
+  type?: string | null;
+  aliases?: string[];
+  website?: string | null;
+  region_id?: string | null;
+  parent_entity_id?: string | null;
+  categories?: Array<{ key: string; name_ko: string; name_en?: string }>;
+  score_summary?: {
+    inclusion_rate_4w?: number;
+    trials_4w?: number;
+    mentions_4w?: number;
+    questions?: number;
+  } | null;
+  match?: { kind?: string; score?: number } | null;
+}
+
+export interface EntitySearchResponse {
+  entities: EntitySearchItem[];
+}
+
+export interface RegionalSourcesResponse {
+  scope?: string;
+  week_start?: string;
+  types?: CategoryCitationTypeRow[];
+}
+
 /* ---- Derived Domain Analytics Types ---- */
 
 export interface EntityScoreRow {
@@ -343,6 +373,8 @@ export interface CitationMatrixRow {
   type: SourceType;
   labelKo: string;
   totalSharePct: number;
+  nationalAvgPct?: number | null;
+  deltaVsNationalPct?: number | null;
   cells: Array<{
     modelId: string;
     modelShort: string;
@@ -418,13 +450,12 @@ export interface RegionAnalysis {
   /** Calibrated AI Recommendation Gap Index (0..100, higher = relatively more room in AI recommendations) */
   entryGapScore: number;
   entryGrade: "틈새 뚜렷" | "선별 진입" | "경쟁 치열" | "고착 철옹성";
-  /** Honest 2-axis quadrant combining incumbent entrenchment vs real search demand */
+  /** Honest 2-axis quadrant combining incumbent entrenchment (50 split) vs GenRank rankScore (40 split) */
   marketQuadrant:
     | "고수요·고분산 격전지"
-    | "신규 유입 틈새"
     | "고수요·고착 격전지"
     | "저수요·저고착 니치"
-    | "고착 철옹성"
+    | "저수요·고착 주의"
     | "수요 미측정·참고";
   usedHistoryInScore: boolean;
   incumbents: EntityScoreRow[];
@@ -443,6 +474,7 @@ export interface ComparisonVerdict {
   winner: "A" | "B" | "TIE";
   scoreGap: number;
   headline: string;
+  takeaway: string;
   reasons: string[];
   cautions: string[];
   dataSkewWarnings: string[];

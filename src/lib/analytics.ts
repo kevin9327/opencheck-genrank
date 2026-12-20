@@ -20,6 +20,7 @@ import type {
   QuestionHistoryResponse,
   QuestionResultsResponse,
   RegionAnalysis,
+  RegionalSourcesResponse,
   SimulationOutcome,
   SourceType,
 } from "./types";
@@ -275,7 +276,11 @@ export function analyzeHistory(
     weightMap.set(m.model_id, m.weight);
   }
 
-  const weeks = Array.from(new Set(history.points.map((p) => p.week_start))).sort();
+  // Filter aggregate cross-model rows (model_id === null) BEFORE deriving weeks
+  const validPoints = history.points.filter((p) => Boolean(p.model_id));
+  if (validPoints.length === 0) return null;
+
+  const weeks = Array.from(new Set(validPoints.map((p) => p.week_start))).sort();
   if (weeks.length === 0) return null;
 
   // Per week -> per entity score & mention sum
@@ -284,8 +289,7 @@ export function analyzeHistory(
   const weeklyRankByEntity = new Map<string, Map<string, { rank: number | null; mentionShare: number }>>();
 
   for (const w of weeks) {
-    // Skip aggregate cross-model rows where model_id is null
-    const pts = history.points.filter((p) => p.week_start === w && Boolean(p.model_id));
+    const pts = validPoints.filter((p) => p.week_start === w);
     if (pts.length === 0) {
       weeklyLeaderIds.push(null);
       weeklyTopIds.push([]);
@@ -397,13 +401,38 @@ export function analyzeHistory(
 }
 
 /**
+ * Compute national regional citation averages per source type (0..100%)
+ * from GET /sources?language=ko&scope=regional using pooled responses / answers.
+ */
+export function computeRegionalSourceAverages(
+  sourcesRes: RegionalSourcesResponse | null | undefined
+): Partial<Record<SourceType, number>> {
+  const out: Partial<Record<SourceType, number>> = {};
+  if (!sourcesRes?.types || sourcesRes.types.length === 0) return out;
+  for (const row of sourcesRes.types) {
+    const sType = normalizeSourceType(row.type);
+    let sumResponses = 0;
+    let sumAnswers = 0;
+    for (const bm of row.by_model ?? []) {
+      sumResponses += bm.responses ?? 0;
+      sumAnswers += bm.answers ?? 0;
+    }
+    if (sumAnswers > 0) {
+      out[sType] = Math.round((sumResponses / sumAnswers) * 100);
+    }
+  }
+  return out;
+}
+
+/**
  * Build per-AI source dependency matrix from /categories/{leaf}/citations
  * strictly following GenRank's responses/answers specification (docs.md).
  */
 export function buildCitationMatrix(
   citationsRes: CategoryCitationsResponse | null | undefined,
   models: ModelSurface[],
-  domain: ReturnType<typeof detectPlaybookDomain>
+  domain: ReturnType<typeof detectPlaybookDomain>,
+  nationalAvgByType?: Partial<Record<SourceType, number>>
 ): CitationMatrixRow[] {
   if (!citationsRes?.types || citationsRes.types.length === 0) return [];
 
@@ -434,10 +463,14 @@ export function buildCitationMatrix(
 
     if (sumResponses === 0) continue;
 
+    const totalSharePct = sumAnswers > 0 ? Math.round((sumResponses / sumAnswers) * 100) : 0;
+    const natAvg = nationalAvgByType?.[sType];
     rows.push({
       type: sType,
       labelKo: getSourceMeta(sType, domain).labelKo,
-      totalSharePct: sumAnswers > 0 ? Math.round((sumResponses / sumAnswers) * 100) : 0,
+      totalSharePct,
+      nationalAvgPct: typeof natAvg === "number" ? natAvg : null,
+      deltaVsNationalPct: typeof natAvg === "number" ? totalSharePct - natAvg : null,
       cells,
     });
   }
@@ -471,16 +504,15 @@ function classifyEntryGrade(score: number): RegionAnalysis["entryGrade"] {
 
 export function classifyMarketQuadrant(
   entrenchmentScore: number,
-  demandScore: number | null
+  rankScore: number | null
 ): RegionAnalysis["marketQuadrant"] {
-  if (demandScore === null) return "수요 미측정·참고";
-  const highDemand = demandScore >= 40;
+  if (rankScore === null) return "수요 미측정·참고";
+  const highDemand = rankScore >= 40;
   const lowEntrench = entrenchmentScore < 50;
   if (highDemand && lowEntrench) return "고수요·고분산 격전지";
   if (highDemand && !lowEntrench) return "고수요·고착 격전지";
-  if (!highDemand && entrenchmentScore >= 60) return "고착 철옹성";
   if (!highDemand && lowEntrench) return "저수요·저고착 니치";
-  return "신규 유입 틈새";
+  return "저수요·고착 주의";
 }
 
 export function analyzeRegion(
@@ -826,9 +858,8 @@ export function analyzeRegion(
       100
     )
   );
-  const demandMetricForQuadrant =
-    demand?.rankScore ?? demand?.naverMobile ?? demand?.naverPc ?? null;
-  const marketQuadrant = classifyMarketQuadrant(entrenchmentScore, demandMetricForQuadrant);
+  // Strict 0..100 rankScore ONLY (avoid mixing incompatible raw search scales)
+  const marketQuadrant = classifyMarketQuadrant(entrenchmentScore, demand?.rankScore ?? null);
 
   const marketingPriorities = citationTypes.slice(0, 3).map((c) => {
     const pct = Math.round(c.share * 100);
@@ -988,10 +1019,17 @@ export function compareRegions(
     );
   }
 
+  const topChannelTakeaway = fav.citationTypes[0]?.labelKo ?? "지도·플레이스";
+  const takeaway =
+    winner === "TIE"
+      ? `결론: AI 추천 여건은 비슷합니다(${regionA.marketQuadrant} vs ${regionB.marketQuadrant}). 권리금·임대료 조건이 유리한 쪽을 고르고 '${topChannelTakeaway}' 중심으로 선점하세요.`
+      : `결론: ${josa(fav.regionNameKo, "을", "를")}(${fav.marketQuadrant}) 우선 검토하되, 1위(${fav.incumbents[0]?.name ?? "기존 강자"})와 겹치지 않는 콘셉트로 '${topChannelTakeaway}'부터 공략하세요.`;
+
   return {
     winner,
     scoreGap: absDiff,
     headline,
+    takeaway,
     reasons,
     cautions,
     dataSkewWarnings,

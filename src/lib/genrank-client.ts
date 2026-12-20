@@ -3,10 +3,12 @@ import type {
   CategoryCitationsResponse,
   CategoryQuestionsResponse,
   EntityOverviewResponse,
+  EntitySearchResponse,
   MethodologyResponse,
   QuestionHistoryResponse,
   QuestionResultsResponse,
   QuotaTelemetry,
+  RegionalSourcesResponse,
   RegionsResponse,
   RunsResponse,
 } from "./types";
@@ -401,11 +403,13 @@ export function fetchCategoryQuestionMeta(leafKey: string, regionId: string) {
   );
 }
 
-export function fetchEntityOverview(entityId: string, regionId: string) {
+export function fetchEntityOverview(entityId: string, regionId?: string | null) {
   const query = new URLSearchParams({
     language: "ko",
-    region_id: regionId,
   });
+  if (regionId) {
+    query.set("region_id", regionId);
+  }
   return genrankFetch<EntityOverviewResponse>(
     `/entities/${encodeURIComponent(entityId)}/overview?${query.toString()}`,
     {
@@ -413,6 +417,28 @@ export function fetchEntityOverview(entityId: string, regionId: string) {
       sundayTtlMs: 24 * HOUR,
     }
   );
+}
+
+export function fetchEntitySearch(q: string, regionId?: string | null, limit = 8) {
+  const query = new URLSearchParams({
+    q: q.trim(),
+    language: "ko",
+    limit: String(limit),
+  });
+  if (regionId) {
+    query.set("region_id", regionId);
+  }
+  return genrankFetch<EntitySearchResponse>(`/entities/search?${query.toString()}`, {
+    ttlMs: 10 * MIN,
+    sundayTtlMs: 60 * MIN,
+  });
+}
+
+export function fetchRegionalSourcesKo() {
+  return genrankFetch<RegionalSourcesResponse>("/sources?language=ko&scope=regional", {
+    ttlMs: 24 * HOUR,
+    sundayTtlMs: 48 * HOUR,
+  });
 }
 
 export function clearGenRankCacheForTest(): void {

@@ -6,11 +6,11 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const id = searchParams.get("id")?.trim();
-  const regionId = searchParams.get("regionId")?.trim();
+  const regionId = searchParams.get("regionId")?.trim() || null;
 
-  if (!id || !regionId) {
+  if (!id) {
     return NextResponse.json(
-      { error: "조회할 가게 ID와 지역 ID가 필요합니다.", code: "VALIDATION_ERROR" },
+      { error: "조회할 가게 ID가 필요합니다.", code: "VALIDATION_ERROR" },
       { status: 400 }
     );
   }
